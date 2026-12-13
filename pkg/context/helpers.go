@@ -1,45 +1,37 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package context
 
 import (
 	"runtime"
-	"strings"
+
+	acl "github.com/MottainaiCI/mottainai-server/pkg/acl"
+	orgmanager "github.com/MottainaiCI/mottainai-server/pkg/orgmanager"
+	project "github.com/MottainaiCI/mottainai-server/pkg/project"
 
 	database "github.com/MottainaiCI/mottainai-server/pkg/db"
-	utils "github.com/MottainaiCI/mottainai-server/pkg/utils"
 
 	event "github.com/MottainaiCI/mottainai-server/pkg/event"
-	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
 	storage "github.com/MottainaiCI/mottainai-server/pkg/storage"
-	agenttasks "github.com/MottainaiCI/mottainai-server/pkg/tasks"
 	task "github.com/MottainaiCI/mottainai-server/pkg/tasks"
 )
 
-const NameSpacesPrefix = "::"
-
 var noperm = map[string]string{
 	"message": "It seems you don't have enough permissions to perform this operation, i'm sorry.",
+}
+
+// CanAccessTask returns true if the user could manage the task (it
+// doesn't write the response): owner, superadmin or member of the
+// project, inside the scope of the token.
+func (c *Context) CanAccessTask(t *task.Task) bool {
+	if c.User == nil || t == nil || !c.InTokenScope(t.ProjectID) {
+		return false
+	}
+	return c.User.IsAdmin() || c.User.ID == t.Owner ||
+		c.HasProjectAccess(t.ProjectID, project.PermWrite)
 }
 
 func (c *Context) CheckPlanPermissions(plan *task.Plan) bool {
@@ -47,12 +39,21 @@ func (c *Context) CheckPlanPermissions(plan *task.Plan) bool {
 }
 
 func (c *Context) CheckPipelinePermissions(pip *task.Pipeline) bool {
-	if c.User.IsManagerOrAdmin() {
+	if !c.InTokenScope(pip.ProjectID) {
+		c.NoPermission()
+		return false
+	}
+	if c.User.IsAdmin() {
 		return true
 	}
 
 	// Return true if Admin or Owner of it
 	if c.User.ID == pip.Owner {
+		return true
+	}
+
+	// Members of the project of the pipeline
+	if c.HasProjectAccess(pip.ProjectID, project.PermWrite) {
 		return true
 	}
 
@@ -68,23 +69,42 @@ func (c *Context) CheckUser() bool {
 	return false
 }
 
-func (c *Context) CheckUserOrManager() bool {
+// IsSuperAdmin returns true if the caller is a signed in superadmin.
+func (c *Context) IsSuperAdmin() bool {
+	return !c.IsAgent() && c.IsLogged && c.User != nil && c.User.IsAdmin()
+}
+
+// CanReadTask returns true if the user can read the task: superadmin,
+// owner of the task or read access on the project of the task. It
+// doesn't write the response.
+func (c *Context) CanReadTask(t *task.Task) bool {
 	if c.User == nil {
 		return false
 	}
+	return c.User.IsAdmin() || c.User.ID == t.Owner ||
+		c.HasProjectAccess(t.ProjectID, project.PermRead)
+}
 
-	if c.User.IsManagerOrAdmin() {
-		return true
+// AssociatedProjectIDs returns the projects whose tasks the user sees in
+// the lists (see orgmanager.AssociatedProjectIDs).
+func (c *Context) AssociatedProjectIDs() []string {
+	db := database.Instance()
+	if db == nil || db.Driver == nil || c.User == nil {
+		return []string{}
 	}
-	return false
+	return orgmanager.NewManager(db.Driver).AssociatedProjectIDs(c.Actor())
 }
 
 func (c *Context) CheckTaskPermissions(task *task.Task) bool {
 	if !c.CheckUser() {
 		return false
 	}
+	if !c.InTokenScope(task.ProjectID) {
+		c.NoPermission()
+		return false
+	}
 
-	if c.User.IsManagerOrAdmin() {
+	if c.User.IsAdmin() {
 		return true
 	}
 
@@ -93,124 +113,19 @@ func (c *Context) CheckTaskPermissions(task *task.Task) bool {
 		return true
 	}
 
+	// Members of the project of the task
+	if c.HasProjectAccess(task.ProjectID, project.PermWrite) {
+		return true
+	}
+
 	c.NoPermission()
 	return false
 }
 
+// CheckStoragePermissions returns true if the user can read the storage
+// (owner, superadmin or ACL). It doesn't write the response.
 func (c *Context) CheckStoragePermissions(storage *storage.Storage) bool {
-	if c.User.IsManagerOrAdmin() {
-		return true
-	}
-
-	// Return true if Admin or Owner of it
-	if c.User.ID == storage.Owner {
-		return true
-	}
-
-	return false
-}
-
-// namepath checks
-func (c *Context) CheckStorageBelongs(storage string) bool {
-	if len(storage) > 0 &&
-		!c.User.IsManagerOrAdmin() &&
-		!strings.HasPrefix(storage, c.User.Name+NameSpacesPrefix) {
-
-		c.NoPermission()
-		return false
-	}
-
-	return true
-}
-
-func (c *Context) CheckNamespaceBelongs(namespace string) bool {
-	if len(namespace) > 0 &&
-		!c.User.IsManagerOrAdmin() &&
-		!strings.HasPrefix(namespace, c.User.Name+NameSpacesPrefix) {
-
-		c.NoPermission()
-		return false
-	}
-
-	return true
-}
-
-// STATIC ROUTES AUTH CHECK
-func CheckArtefactPermission(ctx *Context) bool {
-	var err error
-	var task agenttasks.Task
-	file := ctx.Req.URL.Path
-	if !ctx.IsLogged {
-		ctx.NoPermission()
-		return false
-	}
-
-	db := database.Instance().Driver
-	ctx.Invoke(func(config *setting.Config) {
-		file, _ = config.GetWeb().NormalizePath(file)
-	})
-	segments := strings.Split(file, "/")
-
-	r := utils.NoEmptySlice(segments)
-	if len(r) < 2 {
-		return false
-	}
-	id := r[1]
-
-	ctx.Invoke(func(config *setting.Config) {
-		task, err = db.GetTask(config, id)
-	})
-	if err != nil {
-		ctx.ServerError(err.Error(), err)
-		return false
-	}
-
-	cModeSet, _ := db.GetSettingByKey(setting.SYSTEM_COMMUNITY_ENABLED)
-	cMode := cModeSet.Value == "true"
-	if !cMode && !task.IsOwner(ctx.User.ID) && !ctx.User.IsManagerOrAdmin() {
-		ctx.NoPermission()
-		return false
-	}
-
-	return true
-}
-
-func CheckNamespacePermission(ctx *Context) bool {
-	if ctx.IsLogged {
-		return true
-	}
-	return false
-}
-
-func CheckStoragePermission(ctx *Context) bool {
-	file := ctx.Req.URL.Path
-	if !ctx.IsLogged {
-		ctx.NoPermission()
-		return false
-	}
-	db := database.Instance().Driver
-	ctx.Invoke(func(config *setting.Config) {
-		file, _ = config.GetWeb().NormalizePath(file)
-	})
-	segments := strings.Split(file, "/")
-
-	r := utils.NoEmptySlice(segments)
-	if len(r) < 2 {
-		return false
-	}
-	name := r[1]
-
-	storage, err := db.SearchStorage(name)
-	if err != nil {
-		ctx.NotFound()
-		return false
-	}
-	if !storage.IsOwner(ctx.User.ID) && !ctx.User.IsManagerOrAdmin() {
-		ctx.NoPermission()
-		return false
-	}
-
-	return true
+	return c.HasStorageAccess(storage, acl.PermRead)
 }
 
 // API Helpers

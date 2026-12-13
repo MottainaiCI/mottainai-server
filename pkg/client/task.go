@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package client
@@ -28,10 +11,10 @@ import (
 	"io"
 	"io/ioutil"
 
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
 	event "github.com/MottainaiCI/mottainai-server/pkg/event"
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
 )
 
 func (f *Fetcher) TaskLog(id string) ([]byte, error) {
@@ -148,11 +131,12 @@ func (f *Fetcher) SetupTask() (event.APIResponse, error) {
 
 	f.SetTaskStatus(setting.TASK_STATE_SETUP)
 
+	// The server assigns the task to the node of the agent token and
+	// node id of the request.
 	req := &schema.Request{
 		Route: v1.Schema.GetTaskRoute("update_node"),
 		Options: map[string]interface{}{
-			"id":  f.docID,
-			"key": f.Config.GetAgent().AgentKey,
+			"id": f.docID,
 		},
 	}
 
@@ -196,15 +180,19 @@ func (f *Fetcher) GetTask(tid string) ([]byte, error) {
 }
 
 func (f *Fetcher) TaskLogArtefact(id string) ([]byte, error) {
+	key, err := f.TaskArtefactsKey(id)
+	if err != nil {
+		return nil, err
+	}
 	req := &schema.Request{
 		Route: v1.Schema.GetTaskRoute("task_log"),
 		Options: map[string]interface{}{
-			":id": id,
+			":id":  id,
+			":key": key,
 		},
 	}
 
 	var res []byte
-	var err error
 
 	f.HandleRaw(req, func(b io.ReadCloser) error {
 		res, err = ioutil.ReadAll(b)
@@ -260,6 +248,7 @@ func (f *Fetcher) SetTaskResult(result string) (event.APIResponse, error) {
 }
 
 func (f *Fetcher) SetTaskOutput(output string) (event.APIResponse, error) {
+	output = f.maskOutput(output)
 	req := &schema.Request{
 		Route: v1.Schema.GetTaskRoute("update"),
 		Options: map[string]interface{}{
@@ -284,6 +273,17 @@ func (f *Fetcher) StreamOutput(r io.Reader) {
 }
 
 func (f *Fetcher) AppendTaskOutput(output string) (event.APIResponse, error) {
+	// The values of the secrets of the task never reach the server.
+	output = f.maskOutput(output)
+	if f.docID == "" {
+		// Not used by a task (CLI): the messages stay local.
+		if f.logger != nil {
+			f.logger(output)
+		} else if f.ActiveReports {
+			fmt.Print(output)
+		}
+		return event.APIResponse{}, nil
+	}
 	if f.ActiveReports {
 		fmt.Println(output)
 	}

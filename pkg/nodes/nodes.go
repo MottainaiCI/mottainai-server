@@ -1,53 +1,87 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package nodes
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"reflect"
 )
 
+// Source of the queues configuration of a node.
+const (
+	QueuesFromAgent = "agent"
+	QueuesFromToken = "token"
+	QueuesFromNode  = "node"
+)
+
+// Node is an agent process registered with an agent token. The node
+// belongs to the organization of the token and it can run only the tasks
+// of the projects of that organization.
 type Node struct {
-	ID             string         `json:"ID"`
-	NodeID         string         `json:"nodeid" form:"nodeid"`
-	Key            string         `json:"key" form:"key"`
-	User           string         `json:"user" form:"user"`
-	Pass           string         `json:"pass" form:"pass"`
-	Owner          int            `json:"owner" form:"owner"`
-	Hostname       string         `json:"hostname" form:"hostname"`
-	LastReport     string         `json:"last_report" form:"last_report"`
-	Queues         map[string]int `json:"queues" form:"queues"`
-	Standalone     bool           `json:"standalone" form:"standalone"`
-	Concurrency    int            `json:"concurrency" form:"concurrency"`
-	OverrideQueues bool           `json:"override_queues" form:"override_queues"`
-	Executors      []string       `json:"executors,omitempty" form:"executors"`
+	ID       string `json:"ID"`
+	NodeID   string `json:"nodeid" form:"nodeid"`
+	OrgID    string `json:"organization_id" form:"organization_id"`
+	TokenID  string `json:"token_id" form:"token_id"`
+	Hostname string `json:"hostname" form:"hostname"`
+
+	LastReport string   `json:"last_report" form:"last_report"`
+	Standalone bool     `json:"standalone" form:"standalone"`
+	Executors  []string `json:"executors,omitempty" form:"executors"`
+
+	// Effective queues and concurrency used by the scheduler.
+	Queues       map[string]int `json:"queues" form:"queues"`
+	Concurrency  int            `json:"concurrency" form:"concurrency"`
+	QueuesSource string         `json:"queues_source,omitempty" form:"queues_source"`
+
+	// Queues and concurrency defined in the configuration of the agent.
+	AgentQueues      map[string]int `json:"agent_queues,omitempty" form:"agent_queues"`
+	AgentConcurrency int            `json:"agent_concurrency,omitempty" form:"agent_concurrency"`
+
+	// Queues defined by an administrator for this node.
+	QueuesOverride *QueuesConfig `json:"queues_override,omitempty" form:"queues_override"`
+
+	// Projects (ids) whose tasks the node can run, from the override of
+	// the token: nil means all the projects of the organization.
+	Projects []string `json:"projects,omitempty" form:"projects"`
 }
 
+// AllowsProject returns true if the node can run the tasks of the
+// project.
+func (t *Node) AllowsProject(projectID string) bool {
+	if t == nil || t.Projects == nil {
+		return true
+	}
+	for _, p := range t.Projects {
+		if p == projectID {
+			return true
+		}
+	}
+	return false
+}
+
+// NodeRegisterResponse is the response of the registration (keepalive)
+// of the agent. Queues and Concurrency are the effective configuration
+// that the agent must use: they could be different from the agent
+// configuration if an administrator has overridden them.
 type NodeRegisterResponse struct {
-	NumNodes     int    `json:"num_nodes"`
-	Position     int    `json:"position"`
-	TaskInQueue  bool   `json:"tasks_in_queue"`
-	NodeUniqueId string `json:"node_uid"`
+	NumNodes     int            `json:"num_nodes"`
+	Position     int            `json:"position"`
+	TaskInQueue  bool           `json:"tasks_in_queue"`
+	NodeUniqueId string         `json:"node_uid"`
+	Queues       map[string]int `json:"queues,omitempty"`
+	Concurrency  int            `json:"concurrency,omitempty"`
+	QueuesSource string         `json:"queues_source,omitempty"`
+}
+
+// NodeDocID returns the id of the document of the node registered with
+// the token.
+func NodeDocID(tokenID, nodeID string) string {
+	h := sha256.Sum256([]byte(tokenID + "\x00" + nodeID))
+	return hex.EncodeToString(h[:16])
 }
 
 func NewFromJson(data []byte) Node {
@@ -62,112 +96,65 @@ func (resp *NodeRegisterResponse) ToJson() string {
 }
 
 func NewNodeFromMap(t map[string]interface{}) Node {
-
-	var (
-		key         string
-		user        string
-		pass        string
-		owner       int
-		nodeid      string
-		hostname    string
-		last_report string
-		queues      map[string]int
-		standalone  bool
-		executors   []string
-		concurrency int
-	)
-
-	if m, ok := t["queues"].(map[string]int); ok {
-		queues = m
-		// TODO: temporary workaround to handle record returned by Arangodb
-		//       we need a better solution.
-	} else if m, ok := t["queues"].(map[string]interface{}); ok {
-		queues = make(map[string]int, 0)
-		for k, v := range m {
-			queues[k] = int(v.(float64))
+	var ans Node
+	if data, err := json.Marshal(t); err == nil {
+		json.Unmarshal(data, &ans)
+	}
+	if ans.ID == "" {
+		if id, ok := t["id"].(string); ok {
+			ans.ID = id
 		}
 	}
-
-	if b, ok := t["standalone"].(bool); ok {
-		standalone = b
-	}
-
-	if str, ok := t["user"].(string); ok {
-		user = str
-	}
-	if str, ok := t["key"].(string); ok {
-		key = str
-	}
-	if str, ok := t["pass"].(string); ok {
-		pass = str
-	}
-	if w, ok := t["owner"].(int); ok {
-		owner = w
-	}
-	if str, ok := t["nodeid"].(string); ok {
-		nodeid = str
-	}
-	if str, ok := t["hostname"].(string); ok {
-		hostname = str
-	}
-	if str, ok := t["last_report"].(string); ok {
-		last_report = str
-	}
-	if arr, ok := t["executors"].([]string); ok {
-		executors = arr
-	}
-
-	if c, ok := t["concurrency"].(int); ok {
-		concurrency = c
-	}
-
-	var id string
-	if str, ok := t["id"].(string); ok {
-		id = str
-	}
-	node := Node{
-		Owner:       owner,
-		Pass:        pass,
-		Key:         key,
-		User:        user,
-		Hostname:    hostname,
-		LastReport:  last_report,
-		NodeID:      nodeid,
-		ID:          id,
-		Queues:      queues,
-		Standalone:  standalone,
-		Executors:   executors,
-		Concurrency: concurrency,
-	}
-	return node
-}
-
-func (t *Node) HasQueue(queue string) bool {
-	ans := false
-
-	if len(t.Queues) > 0 {
-		for q, _ := range t.Queues {
-			if q == queue {
-				ans = true
-				break
-			}
-		}
-	}
-
 	return ans
 }
 
-func (t *Node) ToMap() map[string]interface{} {
-
-	ts := make(map[string]interface{})
-	val := reflect.ValueOf(t).Elem()
-	for i := 0; i < val.NumField(); i++ {
-		valueField := val.Field(i)
-		typeField := val.Type().Field(i)
-
-		tag := typeField.Tag
-
-		ts[tag.Get("form")] = valueField.Interface()
+// ApplyQueues calculates the effective queues of the node: the override
+// of the node wins over the override of the token that wins over the
+// configuration of the agent. The projects come from the override of the
+// token.
+func (t *Node) ApplyQueues(token *AgentToken) {
+	t.Projects = nil
+	if token != nil && token.ProjectsOverride != nil {
+		t.Projects = append([]string{}, token.ProjectsOverride.Projects...)
 	}
-	return ts
+	switch {
+	case t.QueuesOverride != nil:
+		t.Queues = copyQueues(t.QueuesOverride.Queues)
+		t.Concurrency = t.QueuesOverride.Concurrency
+		t.QueuesSource = QueuesFromNode
+	case token != nil && token.QueuesOverride != nil:
+		t.Queues = copyQueues(token.QueuesOverride.Queues)
+		t.Concurrency = token.QueuesOverride.Concurrency
+		t.QueuesSource = QueuesFromToken
+	default:
+		t.Queues = copyQueues(t.AgentQueues)
+		t.Concurrency = t.AgentConcurrency
+		t.QueuesSource = QueuesFromAgent
+	}
+	if t.Concurrency <= 0 && t.AgentConcurrency > 0 {
+		t.Concurrency = t.AgentConcurrency
+	}
+}
+
+func copyQueues(q map[string]int) map[string]int {
+	ans := make(map[string]int, len(q))
+	for k, v := range q {
+		ans[k] = v
+	}
+	return ans
+}
+
+func (t *Node) HasQueue(queue string) bool {
+	_, ok := t.Queues[queue]
+	return ok
+}
+
+// ToMap returns the document to store (without id).
+func (t *Node) ToMap() map[string]interface{} {
+	ans := map[string]interface{}{}
+	if data, err := json.Marshal(t); err == nil {
+		json.Unmarshal(data, &ans)
+	}
+	delete(ans, "ID")
+	return ans
 }

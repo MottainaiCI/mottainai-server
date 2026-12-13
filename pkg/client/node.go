@@ -1,25 +1,6 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package client
@@ -28,19 +9,11 @@ import (
 	"bytes"
 	"encoding/json"
 
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
 	event "github.com/MottainaiCI/mottainai-server/pkg/event"
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
+	nodes "github.com/MottainaiCI/mottainai-server/pkg/nodes"
 )
-
-func (d *Fetcher) CreateNode() (event.APIResponse, error) {
-
-	req := &schema.Request{
-		Route: v1.Schema.GetNodeRoute("create"),
-	}
-
-	return d.HandleAPIResponse(req)
-}
 
 func (d *Fetcher) RemoveNode(id string) (event.APIResponse, error) {
 
@@ -52,33 +25,27 @@ func (d *Fetcher) RemoveNode(id string) (event.APIResponse, error) {
 	return d.HandleAPIResponse(req)
 }
 
-func (d *Fetcher) NodesTask(key string, target interface{}) error {
-
+// NodeSelfTasks returns the tasks of the node of the calling agent.
+func (d *Fetcher) NodeSelfTasks(target interface{}) error {
 	req := &schema.Request{
-		Route:   v1.Schema.GetNodeRoute("show_tasks"),
-		Options: map[string]interface{}{":key": key},
-		Target:  target,
+		Route:  v1.Schema.GetNodeRoute("self_tasks"),
+		Target: target,
 	}
-
-	err := d.Handle(req)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return d.Handle(req)
 }
 
 func (f *Fetcher) RegisterNode(
 	ID, hostname string, standalone bool, queues map[string]int, executors []string,
-	concurrency int,
+	concurrency int, remotes ...nodes.Remote,
 ) (event.APIResponse, error) {
 
 	req := &schema.Request{
 		Route: v1.Schema.GetNodeRoute("register"),
 	}
 
+	// The agent is authenticated with the agent token and the node id
+	// header (see NewAgentClient).
 	msg := map[string]interface{}{
-		"key":         f.Config.GetAgent().AgentKey,
 		"nodeid":      ID,
 		"hostname":    hostname,
 		"standalone":  standalone,
@@ -88,6 +55,9 @@ func (f *Fetcher) RegisterNode(
 
 	if len(executors) > 0 {
 		msg["executors"] = executors
+	}
+	if remotes != nil {
+		msg["remotes"] = remotes
 	}
 
 	b, err := json.Marshal(msg)

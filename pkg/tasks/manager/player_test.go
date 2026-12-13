@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package agenttasks
@@ -25,6 +8,9 @@ package agenttasks
 import (
 	"errors"
 	"testing"
+
+	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
+	executors "github.com/MottainaiCI/mottainai-server/pkg/tasks/executors"
 )
 
 type TestExecutor struct {
@@ -53,6 +39,10 @@ func (t *TestExecutor) Clean() error {
 
 	return errors.New("Cleanup Fails")
 }
+
+func (t *TestExecutor) Close() error { return nil }
+
+func (t *TestExecutor) ReportRaw(v ...interface{}) {}
 
 func (t *TestExecutor) Fail(s string) {
 	t.Failed = true
@@ -98,4 +88,27 @@ func TestPlayer(t *testing.T) {
 		t.Error("Player didn't failed")
 	}
 
+}
+
+func TestIncusExecutor(t *testing.T) {
+	config := setting.NewConfig(nil)
+	config.GetAgent().SupportedExecutors = []string{"lxd", "incus"}
+	h := SupportedExecutors(config)
+	for _, typ := range []string{"lxd", "incus"} {
+		p, ok := h.Tasks[typ].(Handler)
+		if !ok {
+			t.Fatalf("executor %s not registered", typ)
+		}
+		_, e := p("t1", "n1")
+		lx, ok := e.(*executors.LxdExecutor)
+		if !ok {
+			t.Fatalf("%s: unexpected executor %T", typ, e)
+		}
+		if typ == "incus" && lx.TaskType != executors.TaskTypeIncus {
+			t.Fatalf("incus executor with type %q", lx.TaskType)
+		}
+	}
+	if _, ok := GenDefaultTaskHandler(setting.NewConfig(nil)).Tasks["incus"]; !ok {
+		t.Fatal("incus not in the default executors")
+	}
 }

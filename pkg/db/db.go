@@ -1,54 +1,38 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package database
 
 import (
 	"errors"
+	"fmt"
+	acl "github.com/MottainaiCI/mottainai-server/pkg/acl"
 
 	"github.com/MottainaiCI/mottainai-server/pkg/artefact"
 	arango "github.com/MottainaiCI/mottainai-server/pkg/db/arangodb"
-	"github.com/MottainaiCI/mottainai-server/pkg/namespace"
 	"github.com/MottainaiCI/mottainai-server/pkg/nodes"
 	organization "github.com/MottainaiCI/mottainai-server/pkg/organization"
 	"github.com/MottainaiCI/mottainai-server/pkg/queues"
 	"github.com/MottainaiCI/mottainai-server/pkg/secret"
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	"github.com/MottainaiCI/mottainai-server/pkg/storage"
+	stats "github.com/MottainaiCI/mottainai-server/pkg/stats"
 	agenttasks "github.com/MottainaiCI/mottainai-server/pkg/tasks"
 	token "github.com/MottainaiCI/mottainai-server/pkg/token"
 	user "github.com/MottainaiCI/mottainai-server/pkg/user"
 	webhook "github.com/MottainaiCI/mottainai-server/pkg/webhook"
 
 	dbcommon "github.com/MottainaiCI/mottainai-server/pkg/db/common"
-	tiedot "github.com/MottainaiCI/mottainai-server/pkg/db/tiedot"
+	mongodb "github.com/MottainaiCI/mottainai-server/pkg/db/mongodb"
 	"github.com/MottainaiCI/mottainai-server/pkg/entities"
-
-	anagent "github.com/mudler/anagent"
+	project "github.com/MottainaiCI/mottainai-server/pkg/project"
 )
 
 type DatabaseDriver interface {
 	Init()
+	// Generic documents (namespaces, storages, aliases, schedulers).
+	dbcommon.DocumentStore
 	GetCollectionName(entities.MottainaiEntity) string
 	InsertDoc(string, map[string]interface{}) (string, error)
 	RestoreDoc(string, string, map[string]interface{}) error
@@ -68,23 +52,23 @@ type DatabaseDriver interface {
 	ListArtefacts() []dbcommon.DocItem
 	AllArtefacts() []artefact.Artefact
 
-	// Namespaces
-	CreateNamespace(t map[string]interface{}) (string, error)
-	DeleteNamespace(docID string) error
-	UpdateNamespace(docID string, t map[string]interface{}) error
-	SearchNamespace(name string) (namespace.Namespace, error)
-	GetNamespace(docID string) (namespace.Namespace, error)
-	ListNamespaces() []dbcommon.DocItem
-	GetNamespaceArtefacts(id string) ([]artefact.Artefact, error)
-	AllNamespaces() []namespace.Namespace
-
 	// nodes
 	CreateNode(t map[string]interface{}) (string, error)
 	InsertNode(n *nodes.Node) (string, error)
 	DeleteNode(docID string) error
 	UpdateNode(docID string, t map[string]interface{}) error
 	GetNode(docID string) (nodes.Node, error)
-	GetNodeByKey(key string) (nodes.Node, error)
+	UpsertNode(n *nodes.Node) error
+	GetNodesByOrg(orgID string) ([]nodes.Node, error)
+	GetNodesByToken(tokenID string) ([]nodes.Node, error)
+
+	// agent tokens
+	GetAgentToken(id string) (*nodes.AgentToken, error)
+	UpsertAgentToken(t *nodes.AgentToken) error
+	DeleteAgentToken(id string) error
+	GetAgentTokensByOrg(orgID string) ([]nodes.AgentToken, error)
+	// TouchAgentToken updates only the last usage of the token.
+	TouchAgentToken(id, lastUsed string) error
 	ListNodes() []dbcommon.DocItem
 	AllNodes() []nodes.Node
 
@@ -128,16 +112,6 @@ type DatabaseDriver interface {
 	CountSettings() int
 	AllSettings() []setting.Setting
 
-	// Storages
-	CreateStorage(t map[string]interface{}) (string, error)
-	DeleteStorage(docID string) error
-	UpdateStorage(docID string, t map[string]interface{}) error
-	SearchStorage(name string) (storage.Storage, error)
-	GetStorage(docID string) (storage.Storage, error)
-	ListStorages() []dbcommon.DocItem
-	GetStorageArtefacts(id string) ([]artefact.Artefact, error)
-	AllStorages() []storage.Storage
-
 	// Tasks
 	InsertTask(t *agenttasks.Task) (string, error)
 	CreateTask(t map[string]interface{}) (string, error)
@@ -148,8 +122,9 @@ type DatabaseDriver interface {
 	ListTasks() []dbcommon.DocItem
 	AllTasks(config *setting.Config) []agenttasks.Task
 	AllTasksFiltered(config *setting.Config, f dbcommon.TaskFilter) (dbcommon.TaskResult, error)
-	AllUserTask(config *setting.Config, id string) ([]agenttasks.Task, error)
-	AllUserFiltered(config *setting.Config, id string, f dbcommon.TaskFilter) (dbcommon.TaskResult, error)
+	// Tasks owned by the user id or of the projects in input.
+	AllUserTask(config *setting.Config, id string, projectIDs []string) ([]agenttasks.Task, error)
+	AllUserFiltered(config *setting.Config, id string, projectIDs []string, f dbcommon.TaskFilter) (dbcommon.TaskResult, error)
 	AllNodeTask(config *setting.Config, id string) ([]agenttasks.Task, error)
 	GetTaskByStatus(*setting.Config, string) ([]agenttasks.Task, error)
 	GetTaskMetrics() (map[string]interface{}, error)
@@ -178,8 +153,12 @@ type DatabaseDriver interface {
 	UpdateUser(docID string, t map[string]interface{}) error
 	SignIn(name, password string) (user.User, error)
 	GetUserByName(name string) (user.User, error)
+
+	// Bootstrap locks: the insert is atomic, only the first server
+	// instance gets the lock.
+	AcquireBootstrapLock(name, owner string) (bool, error)
+	ReleaseBootstrapLock(name string) error
 	GetUserByEmail(email string) (user.User, error)
-	GetUserByGithubState(state string) (user.User, error)
 	GetUsersByEmail(email string) ([]user.User, error)
 	GetUsersByName(name string) ([]user.User, error)
 	// TODO: To replace with a specific collection to index search
@@ -237,8 +216,31 @@ type DatabaseDriver interface {
 	CountSecrets() int
 	AllSecrets() []secret.Secret
 
-	// TODO: See if it's correct expone this as method
-	GetAgent() *anagent.Anagent
+	// Tasks and pipelines of a project
+	GetTasksByProject(projectID string) ([]agenttasks.Task, error)
+	GetPipelinesByProject(projectID string) ([]agenttasks.Pipeline, error)
+
+	// Access control lists of namespaces, storages and secrets
+	GetResourceACL(kind acl.Kind, resource string) (*acl.ResourceACL, error)
+	UpsertResourceACL(a *acl.ResourceACL) error
+	DeleteResourceACL(kind acl.Kind, resource string) error
+	GetResourceACLsByOrg(orgID string) ([]acl.ResourceACL, error)
+
+	// Daily task statistics
+	GetTasksSince(since string) ([]agenttasks.Task, error)
+	UpsertTaskStatsDaily(s *stats.DailyTaskStats) error
+	GetTaskStatsDaily(q stats.Query) ([]stats.DailyTaskStats, error)
+
+	// Projects
+	InsertProject(p *project.Project) (string, error)
+	CreateProject(t map[string]interface{}) (string, error)
+	DeleteProject(docID string) error
+	UpdateProject(docID string, t map[string]interface{}) error
+	GetProject(docID string) (project.Project, error)
+	GetProjectByName(orgID, name string) (project.Project, error)
+	GetProjectsByOrg(orgID string) ([]project.Project, error)
+	ListProjects() []dbcommon.DocItem
+	AllProjects() []project.Project
 
 	// Node Queues
 	CreateNodeQueues(t map[string]interface{}) (string, error)
@@ -247,6 +249,7 @@ type DatabaseDriver interface {
 	DelNodeQueuesTask(akey, nodeid, queue, taskid string) error
 	GetNodeQueuesByKey(akey, nodeid string) (queues.NodeQueues, error)
 	GetNodeQueues(docId string) (queues.NodeQueues, error)
+	UpdateNodeQueues(docId string, t map[string]interface{}) error
 	AllNodesQueues() []queues.NodeQueues
 
 	// Queue
@@ -256,6 +259,9 @@ type DatabaseDriver interface {
 	ResetQueueByQid(qid string) error
 	GetQueueByQid(qid string) (queues.Queue, error)
 	GetQueueByKey(name string) (queues.Queue, error)
+	// GetQueueByOrgName returns the queue of the organization (an empty
+	// queue without error if it doesn't exist).
+	GetQueueByOrgName(orgID, name string) (queues.Queue, error)
 	AddTaskInProgress2Queue(qid, taskid string) error
 	DelTaskInProgress2Queue(qid, taskid string) error
 	AddTaskInWaiting2Queue(qid, taskid string) error
@@ -266,11 +272,8 @@ type DatabaseDriver interface {
 	DelPipelineInWaiting2Queue(qid, pipelineid string) error
 }
 
-// For future, now in PoC state will just support
-// tiedot
 type Database struct {
 	Backend string
-	DBPath  string
 	DBName  string
 	Driver  DatabaseDriver
 	// TODO: Temporary insert Config. See if add a ConfigDatabase object.
@@ -279,30 +282,34 @@ type Database struct {
 
 var DBInstance *Database
 
-func NewDatabase(config *setting.Config) *Database {
-	if DBInstance == nil {
-		DBInstance = &Database{Backend: config.GetDatabase().DBEngine, Config: config}
-	}
-	// TODO: refactor this
-	switch config.GetDatabase().DBEngine {
-	case "tiedot":
-		DBInstance.Driver = tiedot.New(config.GetDatabase().DBPath)
+// NewDriver returns the driver of the engine defined in the config.
+func NewDriver(config *setting.Config) (DatabaseDriver, error) {
+	dbcfg := config.GetDatabase()
+	switch dbcfg.DBEngine {
 	case "arangodb":
-		DBInstance.Driver = arango.New(config.GetDatabase().DatabaseName,
-			config.GetDatabase().User, config.GetDatabase().Password,
-			config.GetDatabase().CertPath, config.GetDatabase().KeyPath,
-			config.GetDatabase().Endpoints)
-	default:
-		panic(errors.New("Invalid engine defined: '" + config.GetDatabase().DBEngine + "'"))
+		return arango.New(dbcfg.DatabaseName,
+			dbcfg.User, dbcfg.Password,
+			dbcfg.CertPath, dbcfg.KeyPath,
+			dbcfg.Endpoints), nil
+	case "mongodb":
+		return mongodb.New(config)
+	}
+	return nil, fmt.Errorf("invalid engine defined: '%s'", dbcfg.DBEngine)
+}
+
+func NewDatabase(config *setting.Config) *Database {
+	driver, err := NewDriver(config)
+	if err != nil {
+		panic(errors.New("Error on initialize Database Driver: " + err.Error()))
 	}
 
-	if DBInstance.Driver == nil {
-		panic(errors.New("Error on initialize Database Driver"))
+	if DBInstance == nil {
+		DBInstance = &Database{}
 	}
-
-	DBInstance.Driver.GetAgent().Map(config)
-	DBInstance.Driver.Init()
+	DBInstance.Backend = config.GetDatabase().DBEngine
 	DBInstance.Config = config
+	DBInstance.Driver = driver
+	DBInstance.Driver.Init()
 	return DBInstance
 }
 

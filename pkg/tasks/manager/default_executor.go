@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package agenttasks
@@ -33,12 +16,22 @@ func SupportedExecutors(config *setting.Config) *TaskHandler {
 		switch ex {
 		case "docker":
 			se["docker"] = DockerPlayer(config)
-		case "libvirt":
-			se["libvirt_vagrant"] = LibvirtPlayer(config)
-		case "virtualbox":
-			se["virtualbox_vagrant"] = VirtualBoxPlayer(config)
 		case "lxd":
 			se["lxd"] = LxdPlayer(config)
+		case "incus":
+			se["incus"] = IncusPlayer(config)
+		case "ssh":
+			se["ssh"] = SshPlayer(config)
+		case "opentofu":
+			se["opentofu"] = OpenTofuPlayer(config)
+		case "lxd-compose":
+			se["lxd-compose"] = LxdComposePlayer(config)
+		case "ssh-compose":
+			se["ssh-compose"] = SshComposePlayer(config)
+		case "gitlab":
+			se["gitlab"] = GitlabPlayer(config)
+		case "argo":
+			se["argo"] = ArgoPlayer(config)
 			/*
 				case "kubernetes":
 					se["kubernetes"] = KubernetesPlayer(config)
@@ -60,13 +53,16 @@ func GenDefaultTaskHandler(config *setting.Config) *TaskHandler {
 		"docker_execute": DockerPlayer(config),
 		"docker":         DockerPlayer(config),
 		//"kubernetes":      KubernetesPlayer(config),
-		"libvirt_execute": LibvirtPlayer(config),
-		"libvirt_vagrant": LibvirtPlayer(config),
-
-		"virtualbox_execute": VirtualBoxPlayer(config),
-		"virtualbox_vagrant": VirtualBoxPlayer(config),
-
-		"lxd": LxdPlayer(config),
+		"lxd":   LxdPlayer(config),
+		"incus": IncusPlayer(config),
+		"ssh":   SshPlayer(config),
+		// Executors of the repositories (enabled by default only the
+		// tools that don't require a configuration of the agent).
+		"opentofu":    OpenTofuPlayer(config),
+		"lxd-compose": LxdComposePlayer(config),
+		"ssh-compose": SshComposePlayer(config),
+		"gitlab":      GitlabPlayer(config),
+		"argo":        ArgoPlayer(config),
 	},
 		Config: config,
 	}

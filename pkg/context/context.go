@@ -1,190 +1,221 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package context
 
 import (
 	"errors"
-	"fmt"
-	"html/template"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
-	logging "github.com/MottainaiCI/mottainai-server/pkg/logging"
-	logrus "github.com/sirupsen/logrus"
-
 	auth "github.com/MottainaiCI/mottainai-server/pkg/auth"
+	blobstore "github.com/MottainaiCI/mottainai-server/pkg/blobstore"
+	database "github.com/MottainaiCI/mottainai-server/pkg/db"
 	event "github.com/MottainaiCI/mottainai-server/pkg/event"
+	logging "github.com/MottainaiCI/mottainai-server/pkg/logging"
+	nodes "github.com/MottainaiCI/mottainai-server/pkg/nodes"
+	quota "github.com/MottainaiCI/mottainai-server/pkg/quota"
+	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
+	token "github.com/MottainaiCI/mottainai-server/pkg/token"
 	user "github.com/MottainaiCI/mottainai-server/pkg/user"
 
-	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	"github.com/go-macaron/cache"
-	"github.com/go-macaron/csrf"
-	"github.com/go-macaron/session"
-
-	macaron "gopkg.in/macaron.v1"
+	echo "github.com/labstack/echo/v5"
+	logrus "github.com/sirupsen/logrus"
 )
 
-// Context represents context of a request.
+// Services are the shared services of the server available to the
+// handlers through the Context.
+type Services struct {
+	Config   *setting.Config
+	DB       *database.Database
+	Logger   *logging.Logger
+	Backend  blobstore.Backend
+	Sessions *SessionStore
+}
+
+// Context is the context of a request: the echo context with the
+// services of the server and the authenticated user or agent.
 type Context struct {
-	*macaron.Context
-	Cache       cache.Cache
-	csrf        csrf.CSRF
-	Flash       *session.Flash
-	Session     session.Store
-	Link        string // Current request URL
+	*echo.Context
+	Services *Services
+	Session  *Session
+	// Current request path
+	Link        string
 	IsLogged    bool
 	User        *user.User
 	IsBasicAuth bool
+	// Token is the API token of the request (nil for sessions, basic
+	// auth and agents).
+	Token *token.Token
+	// InvalidToken is true when the request has an API token not valid
+	// (unknown or expired).
+	InvalidToken bool
+	// Agent authenticated with an agent token. Agents are never users.
+	Agent *AgentIdentity
 }
 
-// HTML responses template with given status.
-func (c *Context) HTML(status int, name string) {
-	c.Context.HTML(status, name)
-}
+// HandlerFunc is the signature of the handlers of the server.
+type HandlerFunc func(*Context) error
 
-// Title sets "Title" field in template data.
-func (c *Context) Title(locale string) {
-	c.Data["Title"] = locale
-}
+const contextKey = "mottainai.context"
 
-// RenderWithErr used for page has form validation but need to prompt error to users.
-func (c *Context) RenderWithErr(msg, tpl string) {
-
-	c.Flash.ErrorMsg = msg
-	c.Data["Flash"] = c.Flash
-	c.HTML(http.StatusOK, tpl)
-}
-
-// RenderWithInfo used for page has form validation but need to prompt error to users.
-func (c *Context) RenderWithInfo(msg, tpl string) {
-
-	c.Flash.InfoMsg = msg
-	c.Data["Flash"] = c.Flash
-	c.HTML(http.StatusOK, tpl)
-}
-
-// ServerError renders the 500 page.
-func (c *Context) ServerError(title string, err error) {
-	var webconfig *setting.WebConfig
-	c.Invoke(func(config *setting.Config) {
-		webconfig = config.GetWeb()
-	})
-
-	// Restrict API calls with error message.
-	if auth.IsAPIPath(c.Req.URL.Path, webconfig) {
-		c.JSON(500,
-			event.APIResponse{
-				Error:     err.Error(),
-				Status:    "error",
-				Processed: "true",
-			})
-		return
+// FromEcho returns the Context created by the Contexter middleware.
+func FromEcho(c *echo.Context) *Context {
+	if v, ok := c.Get(contextKey).(*Context); ok {
+		return v
 	}
-
-	c.Data["ErrorMsg"] = err
-	c.Handle(http.StatusInternalServerError, title, err)
+	return &Context{Context: c, Link: c.Request().URL.Path}
 }
 
-func (c *Context) NotFound() {
-	var webconfig *setting.WebConfig
-	err := "Page not found"
-
-	c.Invoke(func(config *setting.Config) {
-		webconfig = config.GetWeb()
-	})
-	// Restrict API calls with error message.
-	if auth.IsAPIPath(c.Req.URL.Path, webconfig) {
-		c.JSON(404, event.APIResponse{
-			Error:     err,
-			Status:    "error",
-			Processed: "true",
-		})
-		return
+// H adapts a HandlerFunc to an echo handler.
+func H(h HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		return h(FromEcho(c))
 	}
-
-	c.Data["Title"] = err
-	c.Handle(http.StatusNotFound, err, errors.New(err))
 }
 
-// Handle handles and logs error by given status.
-func (c *Context) Handle(status int, title string, err error) {
-	switch status {
-	case http.StatusNotFound:
-		c.Data["Title"] = "Page Not Found"
-	case http.StatusInternalServerError:
-		c.Data["Title"] = "Internal Server Error"
-		c.Invoke(func(logger *logging.Logger) {
-			logger.WithFields(logrus.Fields{
-				"component": "core",
-				"error":     err,
-			}).Error("Error on ", title)
-		})
-		if c.IsLogged && c.User.IsAdmin() {
-			c.Data["ErrorMsg"] = err
+// V adapts a handler without return value.
+func V(h func(*Context)) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		h(FromEcho(c))
+		return nil
+	}
+}
+
+// S adapts a handler that returns the body of the response (text/plain).
+func S(h func(*Context) string) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		ctx := FromEcho(c)
+		body := h(ctx)
+		if ctx.Written() {
+			return nil
 		}
-	}
-	c.HTML(status, fmt.Sprintf("status/%d", status))
-}
-
-// FormErr sets "Err_xxx" field in template data.
-func (c *Context) FormErr(names ...string) {
-	for i := range names {
-		c.Data["Err_"+names[i]] = true
+		return c.String(http.StatusOK, body)
 	}
 }
 
-// HasError returns true if error occurs in form validation.
-func (c *Context) HasError() bool {
-	hasErr, ok := c.Data["HasError"]
-	if !ok {
-		return false
+// Config returns the configuration of the server.
+func (c *Context) Config() *setting.Config {
+	if c.Services != nil && c.Services.Config != nil {
+		return c.Services.Config
 	}
-	c.Flash.ErrorMsg = c.Data["ErrorMsg"].(string)
-	c.Data["Flash"] = c.Flash
-	return hasErr.(bool)
+	if db := database.Instance(); db != nil {
+		return db.Config
+	}
+	return nil
 }
 
-func (c *Context) NoPermission() {
-	var webconfig *setting.WebConfig
-	c.Invoke(func(config *setting.Config) {
-		webconfig = config.GetWeb()
+// DB returns the database.
+func (c *Context) DB() *database.Database {
+	if c.Services != nil && c.Services.DB != nil {
+		return c.Services.DB
+	}
+	return database.Instance()
+}
+
+// Log returns the logger of the server.
+func (c *Context) Log() *logging.Logger {
+	if c.Services != nil && c.Services.Logger != nil {
+		return c.Services.Logger
+	}
+	return logging.New()
+}
+
+// Backend returns the blobstore backend.
+func (c *Context) Backend() blobstore.Backend {
+	if c.Services != nil && c.Services.Backend != nil {
+		return c.Services.Backend
+	}
+	return blobstore.Default()
+}
+
+// Req returns the request.
+func (c *Context) Req() *http.Request { return c.Request() }
+
+// Resp returns the response writer.
+func (c *Context) Resp() http.ResponseWriter { return c.Response() }
+
+// Written returns true if the response has been already written.
+func (c *Context) Written() bool {
+	r, err := echo.UnwrapResponse(c.Response())
+	return err == nil && r.Committed
+}
+
+// Status returns the status code of the response (0 if not written).
+func (c *Context) Status() int {
+	if r, err := echo.UnwrapResponse(c.Response()); err == nil {
+		return r.Status
+	}
+	return 0
+}
+
+// QueryInt returns the query parameter as int (0 if invalid).
+func (c *Context) QueryInt(name string) int {
+	n, _ := strconv.Atoi(c.QueryParam(name))
+	return n
+}
+
+// ParamInt returns the path parameter as int (0 if invalid).
+func (c *Context) ParamInt(name string) int {
+	n, _ := strconv.Atoi(c.Param(name))
+	return n
+}
+
+// Redirect302 redirects with http.StatusFound.
+func (c *Context) Redirect302(location string) {
+	c.Redirect(http.StatusFound, location)
+}
+
+// SubURLRedirect redirects to the location prefixed with the
+// application sub URL.
+func (c *Context) SubURLRedirect(location string) {
+	c.Redirect302(c.Config().GetWeb().BuildURI(location))
+}
+
+// IsAPIPath returns true if the request is for an API.
+func (c *Context) IsAPIPath() bool {
+	return auth.IsAPIPath(c.Request().URL.Path, c.Config().GetWeb())
+}
+
+func (c *Context) errorResponse(status int, msg string) {
+	if c.Written() {
+		return
+	}
+	c.JSON(status, event.APIResponse{
+		Error:     msg,
+		Status:    "error",
+		Processed: "true",
 	})
-	if auth.IsAPIPath(c.Req.URL.Path, webconfig) {
-		c.JSON(403, noperm)
-	} else {
-		c.Error(403)
+}
+
+// ServerError writes the error 500.
+func (c *Context) ServerError(title string, err error) {
+	if err == nil {
+		err = errors.New(title)
 	}
+	c.Log().WithFields(logrus.Fields{
+		"component": "core",
+		"error":     err.Error(),
+	}).Error("Error on ", title)
+	c.errorResponse(http.StatusInternalServerError, err.Error())
 }
 
-// PageIs sets "PageIsxxx" field in template data.
-func (c *Context) PageIs(name string) {
-	c.Data["PageIs"+name] = true
+// NotFound writes the error 404.
+func (c *Context) NotFound() {
+	c.errorResponse(http.StatusNotFound, "Page not found")
 }
 
-// Success responses template with status http.StatusOK.
-func (c *Context) Success(name string) {
-	c.HTML(http.StatusOK, name)
+// NoPermission writes the error 403.
+func (c *Context) NoPermission() {
+	if c.Written() {
+		return
+	}
+	c.JSON(http.StatusForbidden, noperm)
 }
 
 // JSONSuccess responses JSON with status http.StatusOK.
@@ -192,14 +223,7 @@ func (c *Context) JSONSuccess(data interface{}) {
 	c.JSON(http.StatusOK, data)
 }
 
-// SubURLRedirect responses redirection wtih given location and status.
-// It prepends setting.AppSubURL to the location string.
-func (c *Context) SubURLRedirect(location string, status ...int) {
-	c.Invoke(func(config *setting.Config) {
-		c.Redirect(config.GetWeb().BuildURI(location))
-	})
-}
-
+// ServeContent sends the content as attachment.
 func (c *Context) ServeContent(name string, r io.ReadSeeker, params ...interface{}) {
 	modtime := time.Now().UTC()
 	for _, p := range params {
@@ -208,68 +232,143 @@ func (c *Context) ServeContent(name string, r io.ReadSeeker, params ...interface
 			modtime = v
 		}
 	}
-	c.Resp.Header().Set("Content-Description", "File Transfer")
-	c.Resp.Header().Set("Content-Type", "application/octet-stream")
-	c.Resp.Header().Set("Content-Disposition", "attachment; filename="+name)
-	c.Resp.Header().Set("Content-Transfer-Encoding", "binary")
-	c.Resp.Header().Set("Expires", "0")
-	c.Resp.Header().Set("Cache-Control", "must-revalidate")
-	c.Resp.Header().Set("Pragma", "public")
-	http.ServeContent(c.Resp, c.Req.Request, name, modtime, r)
+	h := c.Response().Header()
+	h.Set("Content-Description", "File Transfer")
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Disposition", "attachment; filename="+name)
+	h.Set("Content-Transfer-Encoding", "binary")
+	h.Set("Expires", "0")
+	h.Set("Cache-Control", "must-revalidate")
+	h.Set("Pragma", "public")
+	http.ServeContent(c.Response(), c.Request(), name, modtime, r)
 }
 
-func Setup(m *macaron.Macaron) {
-	m.Use(Contexter())
-}
-
-func Contexter() macaron.Handler {
-	return func(ctx *macaron.Context, config *setting.Config, sess session.Store, f *session.Flash, x csrf.CSRF, cache cache.Cache) {
-		c := &Context{
-			Context: ctx,
-			Cache:   cache,
-			csrf:    x,
-			Flash:   f,
-			Session: sess,
-			Link:    ctx.Req.URL.Path,
-		}
-		c.Data["Link"] = c.Link
-		c.Data["PageStartTime"] = time.Now().UTC()
-
-		if len(config.GetWeb().AccessControlAllowOrigin) > 0 {
-			// Set CORS headers for browser-based git clients
-			ctx.Resp.Header().Set("Access-Control-Allow-Origin", config.GetWeb().AccessControlAllowOrigin)
-			ctx.Resp.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-
-			ctx.Header().Set("Access-Control-Allow-Origin", config.GetWeb().AccessControlAllowOrigin)
-			c.Header().Set("Access-Control-Allow-Credentials", "true")
-			c.Header().Set("Access-Control-Max-Age", "3600")
-			c.Header().Set("Access-Control-Allow-Headers", "Content-Type, Access-Control-Allow-Headers, Authorization, X-Requested-With")
-		}
-
-		// Get user from session if logged in
-		c.User, c.IsBasicAuth = auth.SignedInUser(c.Context, c.Session)
-		if c.User != nil {
-			c.IsLogged = true
-			c.Data["IsLogged"] = c.IsLogged
-			c.Data["LoggedUser"] = c.User
-			c.Data["LoggedUserID"] = c.User.ID
-			c.Data["LoggedUserName"] = c.User.Name
-			c.Data["IsAdmin"] = c.User.Admin
-			c.Data["IsManager"] = c.User.Manager
-			if c.User.IsManager() || c.User.IsAdmin() {
-				c.Data["IsManagerOrAdmin"] = true
-			} else {
-				c.Data["IsManagerOrAdmin"] = false
+// Contexter creates the Context of every request: it authenticates the
+// agent (agent token) or the user (API token, basic auth or session).
+func Contexter(s *Services) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(ec *echo.Context) error {
+			req := ec.Request()
+			c := &Context{
+				Context:  ec,
+				Services: s,
+				Link:     req.URL.Path,
 			}
-		} else {
-			c.Data["LoggedUserID"] = 0
-			c.Data["LoggedUserName"] = ""
-			c.Data["IsAdmin"] = "no"
+			if s.Sessions != nil {
+				c.Session = s.Sessions.Load(ec.Response(), req)
+			}
+
+			authz := req.Header.Get("Authorization")
+			if _, ok := agentCredentials(authz); ok {
+				// Agents authenticate only with an agent token of an
+				// organization.
+				c.Agent = SignedInAgent(authz, req.Header.Get(nodes.NodeIDHeader), c.DB().Driver)
+			} else {
+				uid := ""
+				if c.Session != nil {
+					uid = c.Session.GetString("uid")
+				}
+				// CSRF: the session doesn't authenticate the requests
+				// that change the state from other origins.
+				if uid != "" && !sessionOriginAllowed(req, s.Config.GetWeb()) {
+					uid = ""
+				}
+				c.User, c.Token, c.IsBasicAuth = auth.SignedInUserToken(req, uid)
+			}
+			c.IsLogged = c.User != nil
+			c.InvalidToken = c.Agent == nil && c.User == nil && auth.HasToken(req)
+			logging.SetIdentity(ec, c.identityFields(authz))
+
+			ec.Set(contextKey, c)
+
+			// A read-only token can't change the state.
+			if c.Token != nil && c.Token.IsReadOnly() {
+				switch req.Method {
+				case http.MethodGet, http.MethodHead, http.MethodOptions:
+				default:
+					return echo.NewHTTPError(http.StatusForbidden, "read-only API token")
+				}
+			}
+			return next(ec)
 		}
+	}
+}
 
-		c.Data["CSRFToken"] = x.GetToken()
-		c.Data["CSRFTokenHTML"] = template.HTML(`<input type="hidden" name="_csrf" value="` + x.GetToken() + `">`)
+// identityFields returns the fields of the caller logged with the
+// request: the user (name, id and authentication method) or the agent
+// (node, token and organization).
+func (c *Context) identityFields(authz string) logrus.Fields {
+	switch {
+	case c.Agent != nil:
+		f := logrus.Fields{"auth": "agent", "agent_node": c.Agent.NodeID}
+		if c.Agent.Token != nil {
+			f["agent_token"] = c.Agent.Token.ID
+			f["agent_org"] = c.Agent.Token.OrgID
+		}
+		if c.Agent.Node != nil {
+			f["agent_node_id"] = c.Agent.Node.ID
+			if c.Agent.Node.Hostname != "" {
+				f["agent_host"] = c.Agent.Node.Hostname
+			}
+		}
+		return f
+	case c.User != nil:
+		method := "session"
+		if c.IsBasicAuth {
+			method = "basic"
+		} else if auth.HasToken(c.Request()) {
+			method = "token"
+		}
+		return logrus.Fields{"auth": method, "user": c.User.Name, "user_id": c.User.ID}
+	case c.InvalidToken:
+		return logrus.Fields{"auth": "token-invalid"}
+	case agentScheme(authz):
+		// Invalid, expired or revoked agent token.
+		return logrus.Fields{"auth": "agent-invalid",
+			"agent_node": c.Request().Header.Get(nodes.NodeIDHeader)}
+	}
+	return logrus.Fields{"auth": "anonymous"}
+}
 
-		ctx.Map(c)
+// ErrorHandler writes the errors returned by the handlers as JSON API
+// responses.
+func ErrorHandler(s *Services) echo.HTTPErrorHandler {
+	return func(ec *echo.Context, err error) {
+		c := FromEcho(ec)
+		if c.Services == nil {
+			c.Services = s
+		}
+		if c.Written() {
+			return
+		}
+		code := echo.StatusCode(err)
+		if quota.IsExceeded(err) {
+			code = http.StatusInsufficientStorage
+		}
+		switch {
+		case code == 0 || code >= 500:
+			if code == 0 {
+				code = http.StatusInternalServerError
+			}
+			c.Log().WithFields(logrus.Fields{
+				"component": "web",
+				"method":    ec.Request().Method,
+				"uri":       ec.Request().RequestURI,
+				"error":     err.Error(),
+			}).Error("Request failed")
+			c.errorResponse(code, err.Error())
+		case code == http.StatusNotFound:
+			c.errorResponse(code, "Page not found")
+		default:
+			msg := http.StatusText(code)
+			var he *echo.HTTPError
+			if errors.As(err, &he) && he.Message != "" {
+				msg = he.Message
+			}
+			if strings.TrimSpace(msg) == "" {
+				msg = err.Error()
+			}
+			c.errorResponse(code, msg)
+		}
 	}
 }

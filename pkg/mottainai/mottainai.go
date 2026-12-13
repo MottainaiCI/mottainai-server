@@ -1,147 +1,196 @@
 /*
-
-Copyright (C) 2018-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package mottainai
 
 import (
+	stdcontext "context"
 	"errors"
 	"fmt"
+	audit "github.com/MottainaiCI/mottainai-server/pkg/audit"
+	providers "github.com/MottainaiCI/mottainai-server/pkg/integration/providers"
 	"net/http"
 	"os"
-	"path"
 	"sync"
 	"time"
 
+	blobstore "github.com/MottainaiCI/mottainai-server/pkg/blobstore"
 	context "github.com/MottainaiCI/mottainai-server/pkg/context"
 	database "github.com/MottainaiCI/mottainai-server/pkg/db"
+	layout "github.com/MottainaiCI/mottainai-server/pkg/layout"
 	logging "github.com/MottainaiCI/mottainai-server/pkg/logging"
+	orgmanager "github.com/MottainaiCI/mottainai-server/pkg/orgmanager"
+	quota "github.com/MottainaiCI/mottainai-server/pkg/quota"
+	runner "github.com/MottainaiCI/mottainai-server/pkg/runner"
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	static "github.com/MottainaiCI/mottainai-server/pkg/static"
+	stats "github.com/MottainaiCI/mottainai-server/pkg/stats"
 	agenttask "github.com/MottainaiCI/mottainai-server/pkg/tasks"
 	taskmanager "github.com/MottainaiCI/mottainai-server/pkg/tasks/manager"
-	template "github.com/MottainaiCI/mottainai-server/pkg/template"
+	forge "github.com/MottainaiCI/mottainai-server/pkg/webhook/forge"
 	logrus "github.com/sirupsen/logrus"
 
-	"github.com/go-macaron/cache"
-	"github.com/go-macaron/csrf"
-	"github.com/go-macaron/session"
-	_ "github.com/go-macaron/session/redis"
-	cron "github.com/robfig/cron"
-
-	"github.com/go-macaron/captcha"
 	"github.com/gofrs/uuid"
-	macaron "gopkg.in/macaron.v1"
+	echo "github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
+	cron "github.com/robfig/cron"
 )
 
+// Mottainai is the HTTP server (echo) with the services of the server.
 type Mottainai struct {
-	*macaron.Macaron
+	Echo *echo.Echo
+	// App is the group of the routes under web.application_subpath.
+	App *echo.Group
+
+	Config      *setting.Config
+	Logger      *logging.Logger
+	DB          *database.Database
+	Backend     blobstore.Backend
+	Services    *context.Services
+	TaskHandler *taskmanager.TaskHandler
+	// Registry of the git forges used by the webhooks.
+	Forges *forge.Registry
+	// Collector of the daily task statistics.
+	Stats *stats.Collector
+	// Quotas of organizations and namespaces (nil when disabled).
+	Quotas *quota.Manager
+
 	Mutex sync.Mutex
+	// Runner of the background jobs of the server (healthcheck,
+	// webhook watcher, etc.)
+	Runner *runner.Runner
+
+	cronMutex sync.Mutex
+	cron      *cron.Cron
 }
 
-func New() *Mottainai {
-	return &Mottainai{
-		Macaron: macaron.New(),
-		Mutex:   sync.Mutex{},
-	}
+// Cron returns the scheduler of the plans.
+func (m *Mottainai) Cron() *cron.Cron {
+	m.cronMutex.Lock()
+	defer m.cronMutex.Unlock()
+	return m.cron
 }
 
+// Classic creates the core of the server with the configuration:
+// logger, database, storage backend, sessions and the HTTP router with
+// the common middlewares. The HTTP lifecycle (listen, signals, graceful
+// shutdown) is managed by pkg/server.
 func Classic(config *setting.Config) *Mottainai {
-	cl := macaron.New()
-	m := &Mottainai{Macaron: cl}
 	logger := logging.New()
 	logger.SetupWithConfig(true, config)
 	logger.WithFields(logrus.Fields{
 		"component": "core",
 	}).Info("Starting")
 
-	m.Map(logger)
-	m.Map(config)
-	cl.Map(config)
 	database.NewDatabase(config)
-
-	m.Map(database.DBInstance)
-	m.Use(logging.MacaronLogger())
-	m.Use(macaron.Recovery())
-
-	// TODO: This down deserve config section. Note for _csrf is duplicated in auth
-	m.Use(cache.Cacher(cache.Options{ // Name of adapter. Default is "memory".
-		Adapter: "memory",
-		// Adapter configuration, it's corresponding to adapter.
-		AdapterConfig: "",
-		// GC interval time in seconds. Default is 60.
-		Interval: 60,
-		// Configuration section name. Default is "cache".
-		Section: "cache",
-	}))
-
-	sessionStore := "memory"
-	sessionConfig := ""
-	switch s := config.GetWeb().SessionProvider; s {
-	case "redis":
-		sessionStore = s
-		sessionConfig = config.GetWeb().SessionProviderConfig
+	if err := orgmanager.NewManager(database.DBInstance.Driver).EnsureCollections(); err != nil {
+		logger.WithFields(logrus.Fields{
+			"component": "core",
+			"error":     err.Error(),
+		}).Fatal("Error on setup the collections")
 	}
-	sesopts := session.Options{
-		// Name of provider. Default is "memory".
-		Provider: sessionStore,
-		// Provider configuration, it's corresponding to provider.
-		ProviderConfig: sessionConfig,
-		// Cookie name to save session ID. Default is "MacaronSession".
-		CookieName: "MottainaiSession",
-		// Cookie path to store. Default is "/".
-		CookiePath: "/",
-		// GC interval time in seconds. Default is 3600.
-		Gclifetime: 3600,
-		// Max life time in seconds. Default is whatever GC interval time is.
-		Maxlifetime: 60 * 60 * 24 * 14, // two weeks
-		// Use HTTPS only. Default is false.
-		Secure: false,
-		// Cookie life time. Default is 0.
-		CookieLifeTime: 0,
-		// Cookie domain name. Default is empty.
-		Domain: "",
-		// Session ID length. Default is 16.
-		IDLength: 16,
-		// Configuration section name. Default is "session".
-		Section: "session",
+	if err := audit.EnsureCollection(database.DBInstance.Driver); err != nil {
+		logger.WithFields(logrus.Fields{
+			"component": "core",
+			"error":     err.Error(),
+		}).Fatal("Error on setup the collection of the audit trail")
+	}
+	if err := providers.NewRegistry(database.DBInstance.Driver, config).EnsureCollections(); err != nil {
+		logger.WithFields(logrus.Fields{
+			"component": "core",
+			"error":     err.Error(),
+		}).Fatal("Error on setup the collections of the integrations")
 	}
 
-	// send csrf through header so client can save it
-	csrfopts := csrf.Options{
-		Header:    "X-CSRFToken",
-		SetHeader: true,
+	store, err := blobstore.Setup(config)
+	if err != nil {
+		logger.WithFields(logrus.Fields{
+			"component": "core",
+			"error":     err.Error(),
+		}).Fatal("Error on setup storage backend")
+	}
+	logger.WithFields(logrus.Fields{
+		"component": "core",
+		"backend":   store.Type(),
+	}).Info("Storage backend")
+
+	// Quotas of organizations and namespaces.
+	quotas, err := quota.NewManager(config.GetStorage(), database.DBInstance.Driver, store)
+	if err != nil {
+		logger.WithFields(logrus.Fields{
+			"component": "core",
+			"error":     err.Error(),
+		}).Fatal("Error on setup the quotas")
+	}
+	if quotas != nil {
+		store = quota.WrapBackend(store, quotas)
+		blobstore.SetDefault(store)
+		logger.WithFields(logrus.Fields{
+			"component": "core",
+			"provider":  quotas.Provider.Name(),
+		}).Info("Quotas enabled")
 	}
 
-	if config.GetWeb().GetProtocol() == "https" {
-		m.Invoke(func(s session.Store) {
-			sesopts.Secure = true
-			csrfopts.Secure = true
-		})
+	sessions, err := context.NewSessionStore(config.GetWeb())
+	if err != nil {
+		logger.WithFields(logrus.Fields{
+			"component": "core",
+			"error":     err.Error(),
+		}).Fatal("Error on setup sessions")
+	}
+	if sessions.Generated {
+		logger.WithFields(logrus.Fields{
+			"component": "core",
+		}).Warn("web.session_key not configured: generated a random session key " +
+			"(the sessions are lost on restart and aren't shared between instances)")
 	}
 
-	m.Use(session.Sessioner(sesopts))
-	m.Use(csrf.Csrfer(csrfopts))
+	services := &context.Services{
+		Config:   config,
+		DB:       database.DBInstance,
+		Logger:   logger,
+		Backend:  store,
+		Sessions: sessions,
+	}
+
+	// The GET routes answer also to HEAD (like macaron).
+	e := echo.NewWithConfig(echo.Config{
+		Router: echo.NewRouter(echo.RouterConfig{AutoHandleHEAD: true}),
+	})
+	e.HTTPErrorHandler = context.ErrorHandler(services)
+	e.Use(logging.EchoLogger(logger))
+	e.Use(middleware.Recover())
+	// CORS for the dashboards on other origins (before the
+	// authentication: the preflight requests are anonymous).
+	cors, err := context.CORS(config.GetWeb())
+	if err != nil {
+		logger.WithFields(logrus.Fields{
+			"component": "core",
+			"error":     err.Error(),
+		}).Fatal("Invalid CORS configuration")
+	}
+	if cors != nil {
+		e.Use(cors)
+	}
+	e.Use(context.Contexter(services))
+	// Audit trail of the operations of the users.
+	e.Use(context.Auditer(services))
+
+	m := &Mottainai{
+		Echo:        e,
+		App:         e.Group(config.GetWeb().GroupAppPath()),
+		Config:      config,
+		Logger:      logger,
+		DB:          database.DBInstance,
+		Backend:     store,
+		Services:    services,
+		TaskHandler: taskmanager.DefaultTaskHandler(config),
+		Quotas:      quotas,
+		Runner:      runner.NewRunner("server"),
+		cron:        cron.New(),
+	}
+	m.Stats = stats.NewCollector(config, logger, m.DB.Driver)
 
 	// Honoring first Posix TMPDIR and if
 	// TMPDIR is not set I use web.upload_tmpdir
@@ -149,14 +198,6 @@ func Classic(config *setting.Config) *Mottainai {
 	if os.Getenv("TMPDIR") == "" {
 		os.Setenv("TMPDIR", config.GetWeb().UploadTmpDir)
 	}
-	template.Setup(m.Macaron)
-
-	m.Use(captcha.Captchaer(captcha.Options{
-		URLPrefix: config.GetWeb().BuildURI("/captcha/"),
-	}))
-
-	m.Use(context.Contexter())
-	m.SetStatic()
 
 	if config.GetWeb().EmbedWebHookServer {
 		SetupWebHook(m)
@@ -165,126 +206,109 @@ func Classic(config *setting.Config) *Mottainai {
 	return m
 }
 
-func (m *Mottainai) SetStatic() {
-	m.Invoke(func(c *setting.Config) {
-		m.Use(static.AuthStatic(context.CheckArtefactPermission,
-			path.Join(c.GetStorage().ArtefactPath),
-			c.GetWeb().AccessControlAllowOrigin, c,
-			macaron.StaticOptions{
-				Prefix: "artefact",
-			},
-		))
-
-		m.Use(static.AuthStatic(context.CheckNamespacePermission,
-			path.Join(c.GetStorage().NamespacePath),
-			c.GetWeb().AccessControlAllowOrigin, c,
-			macaron.StaticOptions{
-				Prefix: "namespace",
-				ETag:   true,
-			},
-		))
-		m.Use(static.AuthStatic(context.CheckStoragePermission,
-			path.Join(c.GetStorage().StoragePath),
-			c.GetWeb().AccessControlAllowOrigin, c,
-			macaron.StaticOptions{
-				Prefix: "storage",
-			},
-		))
-
-		m.Use(static.Static(
-			path.Join(c.GetWeb().StaticRootPath, "public"),
-			c.GetWeb().AccessControlAllowOrigin, c,
-			macaron.StaticOptions{},
-		))
-	})
+// ServeHTTP implements http.Handler.
+func (m *Mottainai) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	m.Echo.ServeHTTP(w, r)
 }
 
-func (m *Mottainai) listenAddr() string {
-	var ans string
-	m.Invoke(func(config *setting.Config) {
-		ans = fmt.Sprintf("%s:%s", config.GetWeb().HTTPAddr, config.GetWeb().HTTPPort)
-	})
-
-	return ans
+// ListenAddr returns the address of the HTTP server.
+func (m *Mottainai) ListenAddr() string {
+	return fmt.Sprintf("%s:%s", m.Config.GetWeb().HTTPAddr, m.Config.GetWeb().HTTPPort)
 }
 
-func (m *Mottainai) url() string {
-	var ans string
-
-	m.Invoke(func(config *setting.Config) {
-		ans = fmt.Sprintf("%s://%s", config.GetWeb().Protocol,
-			m.listenAddr())
-	})
-	return ans
+// URL returns the URL where the HTTP server listens.
+func (m *Mottainai) URL() string {
+	return fmt.Sprintf("%s://%s", m.Config.GetWeb().Protocol, m.ListenAddr())
 }
 
-func (m *Mottainai) Start() error {
+// Manager returns the manager of organizations, projects and of their
+// resources.
+func (m *Mottainai) Manager() *orgmanager.Manager {
+	return orgmanager.NewManager(m.DB.Driver)
+}
 
-	m.SetAutoHead(true)
+// StartBackground starts the background jobs of the server: the
+// scheduler of the plans, the healthcheck of tasks and nodes and the
+// collector of the statistics.
+func (m *Mottainai) StartBackground() {
+	config := m.Config
+	l := m.Logger
 
-	m.Invoke(func(config *setting.Config, l *logging.Logger) {
-		th := taskmanager.DefaultTaskHandler(config)
+	l.WithFields(logrus.Fields{
+		"component": "core",
+		"engine":    config.GetDatabase().DBEngine,
+	}).Info("Database Configuration")
+
+	m.Cron().Start()
+	m.LoadPlans()
+
+	if err := m.HealthCheckRun(config.GetWeb().HealthCheckInterval); err != nil {
 		l.WithFields(logrus.Fields{
 			"component": "core",
-			"path":      config.GetDatabase().DBPath,
-		}).Info("Database Configuration")
-
-		c := cron.New()
-
-		m.Map(th)
-		m.Map(c)
-		m.Map(m)
-		m.Map(m.Macaron)
-		c.Start()
-		m.LoadPlans()
-		// For now
-		if config.GetWeb().EmbedWebHookServer {
-			SetupWebHookAgent(m)
-		}
-
-		l.WithFields(logrus.Fields{
-			"component": "core",
-			"url":       m.url(),
-		}).Info("WebUI listening")
-		m.HealthCheckRun(config.GetWeb().HealthCheckInterval) // Start server HealthCheck daemon
-
-		//m.Run()
-		var err error
-		if len(config.GetGeneral().TLSCert) > 0 && len(config.GetGeneral().TLSKey) > 0 {
-			err = http.ListenAndServeTLS(m.listenAddr(),
-				config.GetGeneral().TLSCert, config.GetGeneral().TLSKey, m)
-		} else {
-			err = http.ListenAndServe(m.listenAddr(), m)
-		}
-
-		if err != nil {
+			"error":     err.Error(),
+		}).Error("Failed to setup healthcheck")
+	}
+	if config.GetStats().Enable {
+		if err := m.Stats.Register(m.Runner); err != nil {
 			l.WithFields(logrus.Fields{
-				"component": "web",
-				"error":     err,
-			}).Fatal("Failed to start server")
+				"component": "core",
+				"error":     err.Error(),
+			}).Error("Failed to setup daily task stats job")
 		}
-		c.Stop()
-	})
+	}
 
+	if a := config.GetAudit(); a.RetentionEnable && a.RetentionDays > 0 {
+		days := a.RetentionDays
+		if err := m.registerAuditCleanup(days); err != nil {
+			l.WithFields(logrus.Fields{
+				"component": "core",
+				"error":     err.Error(),
+			}).Error("Failed to setup the cleanup of the audit trail")
+		}
+	}
+
+	m.Runner.Start()
+}
+
+// registerAuditCleanup registers the job that removes the audit events
+// older than days (audit.retention_days). Only the instances with
+// audit.retention_enable run it.
+func (m *Mottainai) registerAuditCleanup(days int) error {
+	interval, err := m.Config.GetAudit().GetCleanupInterval()
+	if err != nil {
+		return err
+	}
+	_, err = m.Runner.Every("audit-cleanup", interval, func(ctx stdcontext.Context, job *runner.Job) {
+		n, err := audit.Cleanup(m.DB.Driver, days, time.Now())
+		fields := logrus.Fields{"component": "audit", "retention_days": days, "removed": n}
+		if err != nil {
+			m.Logger.WithFields(fields).Error("Error on cleanup of the audit trail: " + err.Error())
+			return
+		}
+		if n > 0 {
+			m.Logger.WithFields(fields).Info("Audit events removed")
+		}
+	})
+	return err
+}
+
+// StopBackground stops the background jobs.
+func (m *Mottainai) StopBackground() {
+	m.Runner.Stop()
+	m.Cron().Stop()
+}
+
+// Shutdown stops the background jobs (used by the tests).
+func (m *Mottainai) Shutdown(ctx stdcontext.Context) error {
+	m.StopBackground()
 	return nil
 }
 
-func (m *Mottainai) WrapF(f http.HandlerFunc) macaron.Handler {
-	return func(c *context.Context) {
-		f(c.Resp, c.Req.Request)
-	}
-}
-
-func (m *Mottainai) WrapH(h http.Handler) macaron.Handler {
-	return func(c *context.Context) {
-		h.ServeHTTP(c.Resp, c.Req.Request)
-	}
-}
 func (m *Mottainai) ProcessPipeline(docID string) (bool, error) {
 	result := true
 	var rerr error
-	m.Invoke(func(d *database.Database, th *taskmanager.TaskHandler,
-		config *setting.Config, l *logging.Logger) {
+	func() {
+		d, config := m.DB, m.Config
 		pip, err := d.Driver.GetPipeline(config, docID)
 		if err != nil {
 			rerr = err
@@ -293,6 +317,24 @@ func (m *Mottainai) ProcessPipeline(docID string) (bool, error) {
 		}
 
 		errOnSend := false
+		if pip.IsDag() {
+			// DAG: the roots are sent now, the scheduler sends the
+			// other tasks when their dependencies end with success.
+			roots, err := pip.DagRoots()
+			if err != nil {
+				rerr = err
+				result = false
+				return
+			}
+			for _, t := range roots {
+				if _, err := m.SendTask(pip.Tasks[t].ID); err != nil {
+					m.FailTask(pip.Tasks[t].ID, err.Error())
+					rerr = err
+					result = false
+				}
+			}
+			return
+		}
 		if len(pip.Chain) > 0 {
 			// POST: Chain pipeline
 			//       In this this i send only the first task
@@ -341,48 +383,43 @@ func (m *Mottainai) ProcessPipeline(docID string) (bool, error) {
 		if errOnSend {
 			result = false
 		}
-	})
+	}()
 
 	return result, rerr
 }
 
 func (m *Mottainai) FailTask(task, reason string) {
-	m.Invoke(func(d *database.Database, l *logging.Logger) {
-		l.WithFields(logrus.Fields{
-			"component": "core",
-			"task_id":   task,
-			"error":     reason,
-		}).Error(reason)
-		d.Driver.UpdateTask(task, map[string]interface{}{
-			"result": "error",
-			"status": "done",
-			"output": reason,
-		})
+	m.Logger.WithFields(logrus.Fields{
+		"component": "core",
+		"task_id":   task,
+		"error":     reason,
+	}).Error(reason)
+	m.DB.Driver.UpdateTask(task, map[string]interface{}{
+		"result": "error",
+		"status": "done",
+		"output": reason,
 	})
 }
 
 func (m *Mottainai) processableTask(docID string) error {
 	// TODO: Add proper locks to db schema, this is racy
-	var resultError error
-	m.Invoke(func(d *database.Database) {
+	d := m.DB
 
-		// Check setting if we have to process this.
-		if protectOverwrite, _ := d.Driver.GetSettingByKey(setting.SYSTEM_PROTECT_NAMESPACE_OVERWRITE); protectOverwrite.IsDisabled() {
-			return
-		}
+	// Check setting if we have to process this.
+	if protectOverwrite, _ := d.Driver.GetSettingByKey(setting.SYSTEM_PROTECT_NAMESPACE_OVERWRITE); protectOverwrite.IsDisabled() {
+		return nil
+	}
 
-		_, err := d.Driver.GetTask(d.Config, docID)
-		if err != nil {
-			resultError = errors.New("Failed to get task information while checking if it is processable or not")
-			return
-		}
-	})
-	return resultError
+	if _, err := d.Driver.GetTask(d.Config, docID); err != nil {
+		return errors.New("Failed to get task information while checking if it is processable or not")
+	}
+	return nil
 }
 
 func (m *Mottainai) CreateTask(task *agenttask.Task) error {
 	var ans error
-	m.Invoke(func(db *database.Database) {
+	func() {
+		db := m.DB
 		if task.Queue == "" {
 			// Retrieve default queue.
 			defaultQueue, _ := db.Driver.GetSettingByKey(
@@ -403,23 +440,70 @@ func (m *Mottainai) CreateTask(task *agenttask.Task) error {
 		}
 
 		task.ID = docID
-	})
+		// Artefacts of the task: <org>/<project>/users/<owner>/<task>
+		if key := m.ArtefactsKey(task); key != "" {
+			task.ArtefactsKey = key
+			if err := db.Driver.UpdateTask(docID, map[string]interface{}{
+				"artefacts_key": key,
+			}); err != nil {
+				ans = err
+				return
+			}
+		}
+	}()
 
 	return ans
+}
+
+// ArtefactsKey returns the key of the artefacts of the task in the
+// tree of the artefacts. It's empty if the project or the owner of the
+// task aren't available.
+func (m *Mottainai) ArtefactsKey(task *agenttask.Task) string {
+	d := m.DB.Driver
+	if task.ProjectID == "" || task.Owner == "" || task.ID == "" {
+		return ""
+	}
+	p, err := d.GetProject(task.ProjectID)
+	if err != nil || p.ID == "" {
+		return ""
+	}
+	org, err := d.GetOrganization(p.OrgID)
+	if err != nil || org.ID == "" {
+		return ""
+	}
+	u, err := d.GetUser(task.Owner)
+	if err != nil || u.Name == "" {
+		return ""
+	}
+	return layout.TaskArtefacts(org.Name, p.Name, u.Name, task.ID)
 }
 
 func (m *Mottainai) PrepareTaskQueue(task agenttask.Task) (string, error) {
 	var ansErr error
 	var ansQid string
 
-	m.Invoke(func(d *database.Database) {
+	func() {
+		d := m.DB
+
+		// The queues are per organization: the organization is the one
+		// of the project of the task.
+		if task.ProjectID == "" {
+			ansErr = errors.New("the task " + task.ID + " doesn't belong to a project: " +
+				"the queue can't be resolved")
+			return
+		}
+		p, err := d.Driver.GetProject(task.ProjectID)
+		if err != nil || p.OrgID == "" {
+			ansErr = errors.New("organization of the project " + task.ProjectID + " not found")
+			return
+		}
 
 		// We need ensure mutual exclusion on queue creation.
 		m.Mutex.Lock()
 		defer m.Mutex.Unlock()
 
 		// Check if exists the queue
-		q, err := d.Driver.GetQueueByKey(task.Queue)
+		q, err := d.Driver.GetQueueByOrgName(p.OrgID, task.Queue)
 		if err != nil {
 			ansErr = errors.New("Failed on retrieve queue data: " + err.Error())
 			return
@@ -432,6 +516,7 @@ func (m *Mottainai) PrepareTaskQueue(task agenttask.Task) (string, error) {
 			_, err = d.Driver.CreateQueue(map[string]interface{}{
 				"qid":              qid.String(),
 				"name":             task.Queue,
+				"organization_id":  p.OrgID,
 				"tasks_waiting":    []string{},
 				"tasks_inprogress": []string{},
 				"creation_date":    ct,
@@ -446,7 +531,7 @@ func (m *Mottainai) PrepareTaskQueue(task agenttask.Task) (string, error) {
 		} else {
 			ansQid = q.Qid
 		}
-	})
+	}()
 
 	return ansQid, ansErr
 }
@@ -454,8 +539,8 @@ func (m *Mottainai) PrepareTaskQueue(task agenttask.Task) (string, error) {
 func (m *Mottainai) SendTask(docID string) (bool, error) {
 	result := false
 	var err error
-	m.Invoke(func(d *database.Database, l *logging.Logger,
-		th *taskmanager.TaskHandler, config *setting.Config) {
+	func() {
+		d, l, th, config := m.DB, m.Logger, m.TaskHandler, m.Config
 
 		if err := m.processableTask(docID); err != nil {
 			m.FailTask(docID, err.Error())
@@ -509,16 +594,14 @@ func (m *Mottainai) SendTask(docID string) (bool, error) {
 			"type":      task.Type,
 		}).Debug("Task")
 
-		//
-
-	})
+	}()
 
 	return result, err
 }
 
 func (m *Mottainai) LoadPlans() {
-	m.Invoke(func(c *cron.Cron, d *database.Database, l *logging.Logger, config *setting.Config) {
-
+	c, d, l, config := m.Cron(), m.DB, m.Logger, m.Config
+	{
 		for _, plan := range d.Driver.AllPlans(config) {
 			l.WithFields(logrus.Fields{
 				"component": "core",
@@ -558,18 +641,16 @@ func (m *Mottainai) LoadPlans() {
 
 			})
 		}
-
-	})
+	}
 }
 
+// ReloadCron recreates the scheduler of the plans.
 func (m *Mottainai) ReloadCron() {
+	m.cronMutex.Lock()
+	m.cron.Stop()
+	m.cron = cron.New()
+	m.cronMutex.Unlock()
 
-	m.Invoke(func(c *cron.Cron, d *database.Database) {
-		c.Stop()
-		c = cron.New()
-		m.Map(c)
-		m.LoadPlans()
-		c.Start()
-	})
-
+	m.LoadPlans()
+	m.Cron().Start()
 }

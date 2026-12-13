@@ -1,24 +1,6 @@
 /*
-
-Copyright (C) 2017-2023  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package agenttasks
@@ -37,11 +19,9 @@ import (
 
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
 
-	lxd_compose "github.com/MottainaiCI/lxd-compose/pkg/executor"
 	lxd_compose_log "github.com/MottainaiCI/lxd-compose/pkg/logger"
 	lxd_compose_specs "github.com/MottainaiCI/lxd-compose/pkg/specs"
 
-	lxd "github.com/canonical/lxd/client"
 	viper "github.com/spf13/viper"
 )
 
@@ -54,9 +34,13 @@ func NewLxdExecutor(config *setting.Config) *LxdExecutor {
 	}
 }
 
+// LxdExecutor runs the tasks in LXD or Incus containers (task types lxd
+// and incus) through the backends of lxd-compose.
 type LxdExecutor struct {
 	*TaskExecutor
-	Executor *lxd_compose.LxdCExecutor
+	Executor lxdBackend
+	// TaskType selects the backend: lxd (LXD 6) or incus.
+	TaskType string
 }
 
 func (e *LxdExecutor) Prune() {
@@ -64,7 +48,11 @@ func (e *LxdExecutor) Prune() {
 }
 
 func (l *LxdExecutor) Setup(docID string) error {
-	l.TaskExecutor.Setup(docID)
+	// NOTE: the errors of the setup (e.g. secrets not available) stop
+	// the task.
+	if err := l.TaskExecutor.Setup(docID); err != nil {
+		return err
+	}
 
 	var err error
 	var configPathDir string = path.Join(l.Config.GetAgent().BuildPath, "/lxc/")
@@ -90,17 +78,17 @@ func (l *LxdExecutor) Setup(docID string) error {
 		}
 	}
 
-	l.Executor = lxd_compose.NewLxdCExecutorWithEmitter(
+	taskType := l.TaskType
+	if taskType == "" {
+		taskType = TaskTypeLxd
+	}
+	l.Executor = newLxdBackend(taskType,
 		l.Config.GetAgent().LxdEndpoint,
 		configPathDir,
-		[]string{},
 		l.Config.GetAgent().LxdEphemeralContainers,
-		true, // We want commands output
-		true, // We want runtime commands output
-		l,    // LxdExecutor implements LxdCExecutorEmitter
+		l, // LxdExecutor implements LxdCExecutorEmitter
 	)
-
-	l.Executor.WaitSleep = waitSleep
+	l.Executor.SetWaitSleep(waitSleep)
 	// We use always lxd-compose P2P Mode because we haven't
 	// remote name in task specs
 	l.Executor.SetP2PMode(true)
@@ -137,7 +125,7 @@ func (l *LxdExecutor) ResolveCachedImage(task_info tasks.Task) (string, bool, st
 
 			if len(task_info.CacheClean) == 0 {
 
-				if imageFingerprint, _, _, _ = l.Executor.FindImage(sharedName, ""); imageFingerprint != "" {
+				if imageFingerprint = l.Executor.FindImageFingerprint(sharedName); imageFingerprint != "" {
 					l.Report("Cached image found: " + imageFingerprint + " " + sharedName)
 					if imageFingerprint, err = l.PullImage(imageFingerprint); err != nil {
 						return "", cachedImage, sharedName, err
@@ -188,14 +176,45 @@ func (l *LxdExecutor) InitContainer(containerName string, mapping ArtefactMappin
 	if err != nil {
 		return "", err
 	}
+	// Inject: decrypt the storages just before pushing them on the
+	// container and remove the plain files from the host after the push.
+	encrypted := l.Context.StorageKey != nil
+	if err := l.InjectStorage(l.Context.StorageDir); err != nil {
+		return "", err
+	}
 	// Create storagedir on container
 	err = l.Executor.RecursivePushFile(containerName,
 		strings.TrimRight(l.Context.StorageDir, "/")+"/", mapping.StoragePath)
+	if encrypted {
+		os.RemoveAll(l.Context.StorageDir)
+		os.MkdirAll(l.Context.StorageDir, os.ModePerm)
+	}
 	if err != nil {
 		return "", err
 	}
 
+	// Secret files: pushed from the tmpfs directory of the agent (files
+	// 0600) and removed from the container when the execution ends.
+	if l.Context.SecretsDir != "" {
+		err = l.Executor.RecursivePushFile(containerName,
+			strings.TrimRight(l.Context.SecretsDir, "/")+"/", tasks.SecretsContainerDir)
+		if err != nil {
+			return "", errors.New("error on push secret files: " + err.Error())
+		}
+	}
+
 	return targetHomeDir, nil
+}
+
+// removeSecretFiles removes the secret files from the container (before
+// the pull of the artefacts and the commit of the cache image).
+func (l *LxdExecutor) removeSecretFiles(containerName string) {
+	if l.Context.SecretsDir == "" {
+		return
+	}
+	if err := l.Executor.DeleteContainerDir(containerName, tasks.SecretsContainerDir); err != nil {
+		l.Report("Warn: error on remove secret files from container: " + err.Error())
+	}
 }
 
 func (l *LxdExecutor) Play(docId string) (int, error) {
@@ -320,6 +339,7 @@ func (l *LxdExecutor) Handle(exec *StateExecution, mapping ArtefactMapping) (int
 	} // end for
 
 	l.Report("Container execution terminated")
+	l.removeSecretFiles(exec.Request.ContainerID)
 
 	if (exec.Status == "error" && task_info.PushOnFailure()) || exec.Status == "done" {
 
@@ -350,47 +370,13 @@ func (l *LxdExecutor) Handle(exec *StateExecution, mapping ArtefactMapping) (int
 	return exec.Result, nil
 }
 
-// Push image to a specific remote notes (use LXD protocol)
+// Push image to a specific remote notes (use LXD/Incus protocol)
 func (l *LxdExecutor) PushImage(fingerprint string, alias string) error {
-
-	var err error
-	var image_server lxd.InstanceServer
-
 	remote, okremote := l.Config.GetAgent().LxdCacheRegistry["remote"]
 	if !okremote {
 		return fmt.Errorf("No remote param found under lxd_cache_registry.")
 	}
-
-	if remote == l.Executor.LxdConfig.DefaultRemote {
-		l.Report("Remote server is equal to local. Nothing to push.")
-		return nil
-	}
-
-	image_server, err = l.Executor.LxdConfig.GetInstanceServer(remote)
-	if err != nil {
-		return fmt.Errorf("Error on retrieve remote %s: %s", remote, err)
-	}
-
-	// Check if an image with same alias is already present.
-	aliasEntry, _, _ := image_server.GetImageAlias(alias)
-	if aliasEntry != nil {
-		image, _, _ := image_server.GetImage(aliasEntry.Target)
-		if image != nil {
-			err = image_server.DeleteImageAlias(alias)
-			if err != nil {
-				l.Report(fmt.Sprintf(
-					"WARNING: Error on delete alias to remote image %s. I try to proceed.",
-					aliasEntry.Target))
-			}
-		}
-	}
-
-	err = l.Executor.CopyImage(fingerprint, l.Executor.LxdClient, image_server)
-	if err != nil {
-		return fmt.Errorf("Error on copy image %s: %s", fingerprint, err)
-	}
-
-	return nil
+	return l.Executor.PushTaskImage(fingerprint, alias, remote, func(m string) { l.Report(m) })
 }
 
 // Create image on local LXD instance from an active container.
@@ -484,51 +470,15 @@ func (l *LxdExecutor) HandleCacheImagePush(exec *StateExecution, mapping Artefac
 }
 
 func (l *LxdExecutor) PullImage(imageAlias string) (string, error) {
-	var err error
-	var imageFingerprint, remote_name string
-	var remote lxd.ImageServer
-
-	l.Report("Searching image: " + imageAlias)
-
-	// Find image hashing id
-	imageFingerprint, remote, remote_name, err = l.Executor.FindImage(imageAlias, "")
-	if err != nil {
-		return "", err
-	}
-
-	if imageFingerprint == imageAlias {
-		l.Report("Use directly fingerprint " + imageAlias)
-	} else {
-		l.Report("For image " + imageAlias + " found fingerprint " + imageFingerprint)
-	}
-
-	// Check if image is already present locally else we receive an error.
-	image, _, _ := l.Executor.LxdClient.GetImage(imageFingerprint)
-	if image == nil {
-		// NOTE: In concurrency could be happens that different image that
-		//       share same aliases generate reset of aliases but
-		//       if I work with fingerprint after FindImage I can ignore
-		//       aliases.
-
-		// Delete local image with same target aliases to avoid error on pull.
-		err = l.Executor.DeleteImageAliases4Alias(imageAlias, l.Executor.LxdClient)
-
-		// Try to pull image to lxd instance
-		l.Report(fmt.Sprintf(
-			"Try to download image %s from remote %s...",
-			imageFingerprint, remote_name,
-		))
-		err = l.Executor.DownloadImage(imageFingerprint, remote)
-	} else {
-		l.Report("Image " + imageFingerprint + " already present.")
-	}
-
-	return imageFingerprint, err
+	return l.Executor.PullTaskImage(imageAlias, func(m string) { l.Report(m) })
 }
 
 func (l *LxdExecutor) ExecCommand(execution *StateExecution, targetHomeDir string, task *tasks.Task) (int, error) {
 	instruction := NewInstructionFromTaskWithDebug(*task, "pwd && ls -liah && ")
 	instruction.SetTaskEnvVariables(task, l.Context)
+	// Env secrets only in the environment of the exec (never in the
+	// container config).
+	l.InjectSecretsEnv(instruction)
 	env := instruction.EnvironmentMap()
 
 	instruction.Report(l)

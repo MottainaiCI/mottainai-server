@@ -1,30 +1,15 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package arangodb
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/MottainaiCI/mottainai-server/pkg/artefact"
@@ -55,7 +40,7 @@ func (d *Database) CreateTask(t map[string]interface{}) (string, error) {
 
 func (d *Database) DeleteTask(config *setting.Config, docID string) error {
 
-	t, err := d.GetTask(config, docID)
+	_, err := d.GetTask(config, docID)
 	if err != nil {
 		return err
 	}
@@ -63,13 +48,9 @@ func (d *Database) DeleteTask(config *setting.Config, docID string) error {
 	if err != nil {
 		return err
 	}
-	d.Invoke(func(config *setting.Config) {
-		for _, artefact := range artefacts {
-			artefact.CleanFromTask(config)
-			d.DeleteArtefact(artefact.ID)
-		}
-		t.Clear(config.GetStorage().ArtefactPath, config.GetWeb().LockPath)
-	})
+	for _, artefact := range artefacts {
+		d.DeleteArtefact(artefact.ID)
+	}
 	return d.DeleteDoc(TaskColl, docID)
 }
 
@@ -265,11 +246,16 @@ func (d *Database) AllNodeTask(config *setting.Config, id string) ([]agenttasks.
 
 }
 
-func (d *Database) AllUserTask(config *setting.Config, id string) ([]agenttasks.Task, error) {
+// userTaskFilter is the AQL filter of the tasks visible to the user:
+// the tasks owned by the user and the tasks of the projects in input.
+const userTaskFilter = `FILTER c.owner_id == @uid OR (LENGTH(@pids) > 0 AND c.project_id IN @pids)`
 
-	queryResult, err := d.FindDoc("", `FOR c IN `+TaskColl+`
-		FILTER c.owner_id == "`+id+`"
-		RETURN c`)
+func (d *Database) AllUserTask(config *setting.Config, id string, projectIDs []string) ([]agenttasks.Task, error) {
+	if projectIDs == nil {
+		projectIDs = []string{}
+	}
+	queryResult, err := d.FindDocBind(`FOR c IN `+TaskColl+` `+userTaskFilter+` RETURN c`,
+		map[string]interface{}{"uid": id, "pids": projectIDs})
 
 	var res []agenttasks.Task
 	if err != nil {
@@ -285,26 +271,51 @@ func (d *Database) AllUserTask(config *setting.Config, id string) ([]agenttasks.
 	return res, nil
 }
 
-func (d *Database) AllUserFiltered(config *setting.Config, id string, f dbcommon.TaskFilter) (res dbcommon.TaskResult, err error) {
-	sortClause := fmt.Sprintf("SORT c.%s %s", f.Sort, f.SortOrder)
+// countBind runs a query that returns a single number.
+func (d *Database) countBind(query string, bindVars map[string]interface{}) (int, error) {
+	ctx := context.Background()
+	cursor, err := d.DB().Query(ctx, query, bindVars)
+	if err != nil {
+		return 0, err
+	}
+	defer cursor.Close()
+	var n int
+	if _, err := cursor.ReadDocument(ctx, &n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
 
-	query :=
-		fmt.Sprintf(
-			"FOR c IN %s %s LIMIT %d, %d RETURN c",
-			TaskColl,
-			sortClause,
-			f.PageIndex*f.PageSize, f.PageSize)
+var aqlSortField = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-	queryResult, err := d.FindDoc("",
-		fmt.Sprintf("FOR c IN %s FILTER c.owner_id == %s %s LIMIT %d, %d RETURN c",
-			TaskColl, id,
-			query,
-			f.PageIndex*f.PageSize, f.PageSize),
-	)
+func (d *Database) AllUserFiltered(config *setting.Config, id string, projectIDs []string, f dbcommon.TaskFilter) (res dbcommon.TaskResult, err error) {
+	if projectIDs == nil {
+		projectIDs = []string{}
+	}
+	sortField := f.Sort
+	if !aqlSortField.MatchString(sortField) {
+		sortField = "_key"
+	}
+	order := "DESC"
+	if strings.ToUpper(f.SortOrder) == "ASC" {
+		order = "ASC"
+	}
+	bind := map[string]interface{}{
+		"uid":    id,
+		"pids":   projectIDs,
+		"offset": f.PageIndex * f.PageSize,
+		"count":  f.PageSize,
+	}
 
-	countRes, err := d.FindDoc("", fmt.Sprintf("RETURN LENGTH(%s)", TaskColl))
-	fmt.Printf("%v\n", countRes)
-
+	queryResult, err := d.FindDocBind(
+		fmt.Sprintf("FOR c IN %s %s SORT c.%s %s LIMIT @offset, @count RETURN c",
+			TaskColl, userTaskFilter, sortField, order), bind)
+	if err != nil {
+		return res, err
+	}
+	total, err := d.countBind(fmt.Sprintf(
+		"RETURN LENGTH(FOR c IN %s %s RETURN 1)", TaskColl, userTaskFilter),
+		map[string]interface{}{"uid": id, "pids": projectIDs})
 	if err != nil {
 		return res, err
 	}
@@ -318,8 +329,7 @@ func (d *Database) AllUserFiltered(config *setting.Config, id string, f dbcommon
 	}
 
 	res.Tasks = tasks
-	res.Total = 0
-
+	res.Total = total
 	return res, nil
 }
 

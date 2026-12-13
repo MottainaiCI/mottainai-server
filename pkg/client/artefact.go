@@ -1,80 +1,34 @@
 /*
-
-Copyright (C) 2018-2019  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package client
 
 import (
+	"encoding/json"
+	"fmt"
+
 	"github.com/mxk/go-flowrate/flowrate"
 
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
+	archive "github.com/MottainaiCI/mottainai-server/pkg/archive"
+	"github.com/MottainaiCI/mottainai-server/pkg/blobstore"
+	tfspecs "github.com/geaaru/tar-formers/pkg/specs"
 
 	utils "github.com/MottainaiCI/mottainai-server/pkg/utils"
-
-	storageci "github.com/MottainaiCI/mottainai-server/pkg/storage"
 )
-
-func (d *Fetcher) NamespaceFileList(namespace string) ([]string, error) {
-	var fileList []string
-
-	req := &schema.Request{
-		Route:   v1.Schema.GetNamespaceRoute("show_artefacts"),
-		Options: map[string]interface{}{":name": namespace},
-		Target:  &fileList,
-	}
-
-	err := d.Handle(req)
-	if err != nil {
-		return []string{}, err
-	}
-
-	return fileList, nil
-}
-
-func (d *Fetcher) StorageFileList(storage string) ([]string, error) {
-	var fileList []string
-
-	req := &schema.Request{
-		Route:   v1.Schema.GetStorageRoute("show_artefacts"),
-		Options: map[string]interface{}{":id": storage},
-		Target:  &fileList,
-	}
-
-	err := d.Handle(req)
-	if err != nil {
-		return []string{}, err
-	}
-
-	return fileList, nil
-}
 
 func (d *Fetcher) TaskFileList(task string) ([]string, error) {
 	var fileList []string
@@ -97,25 +51,63 @@ func (d *Fetcher) DownloadArtefactsFromTask(taskid, target string, filters []str
 	return d.DownloadArtefactsGeneric(taskid, target, "artefact", filters)
 }
 
+// UploadFile uploads the artefact path, a file inside the directory art,
+// preserving the path relative to art. Symlinks are never followed:
+// they are skipped with a warning.
 func (fetcher *Fetcher) UploadFile(path, art string) error {
-	_, file := filepath.Split(path)
-	rel := strings.Replace(path, art, "", 1)
-	rel = strings.Replace(rel, file, "", 1)
-
-	fi, err := os.Stat(path)
+	fi, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
 	switch mode := fi.Mode(); {
+	case mode&os.ModeSymlink != 0:
+		// The link is uploaded (never its target) when it stays inside
+		// the artefacts directory.
+		target, err := os.Readlink(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(art, path)
+		if err != nil {
+			return err
+		}
+		if err := blobstore.ValidateSymlink("art", "art/"+filepath.ToSlash(rel), target); err != nil {
+			fetcher.AppendTaskOutput("[Upload] WARNING: skipping symlink " + path + ": " + err.Error() + "\n")
+			return nil
+		}
+		dir, err := artefactRelativeDir(path, art)
+		if err != nil {
+			return err
+		}
+		fetcher.AppendTaskOutput("Uploading symlink " + path + " -> " + target + "\n")
+		return fetcher.UploadArtefactSymlink(dir, filepath.Base(path), target)
 	case mode.IsDir():
-		// do directory stuff
-		return err
-	case mode.IsRegular():
-		fetcher.AppendTaskOutput("Uploading " + path + " to " + rel + "\n")
-		err = fetcher.UploadArtefactRetry(path, rel, 5)
+		return nil
+	case !mode.IsRegular():
+		fetcher.AppendTaskOutput("[Upload] WARNING: skipping " + path + ": not a regular file\n")
+		return nil
 	}
 
-	return err
+	rel, err := artefactRelativeDir(path, art)
+	if err != nil {
+		return err
+	}
+	fetcher.AppendTaskOutput("Uploading " + path + " to " + rel + "\n")
+	return fetcher.UploadArtefactRetry(path, rel, 5)
+}
+
+// artefactRelativeDir returns the remote directory of the file path
+// inside the directory art (e.g. /art/sub/a.txt -> /sub).
+func artefactRelativeDir(path, art string) (string, error) {
+	rel, err := filepath.Rel(art, path)
+	if err != nil {
+		return "", err
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", errors.New("the file " + path + " is outside of " + art)
+	}
+	return CleanRemotePath(filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel)))), nil
 }
 
 func (d *Fetcher) DownloadArtefactsFromStorage(storage, target string) error {
@@ -123,7 +115,7 @@ func (d *Fetcher) DownloadArtefactsFromStorage(storage, target string) error {
 }
 
 func (d *Fetcher) DownloadArtefactsGeneric(id, target, artefact_type string, filters []string) error {
-	var list []string
+	var entries []blobstore.Entry
 	var err error
 	var to_download string
 	var filterRegexp []*regexp.Regexp = make([]*regexp.Regexp, 0)
@@ -137,42 +129,68 @@ func (d *Fetcher) DownloadArtefactsGeneric(id, target, artefact_type string, fil
 		filterRegexp = append(filterRegexp, r)
 	}
 
-	if artefact_type == "namespace" {
-		list, err = d.NamespaceFileList(id)
+	// Context of the references: the task of the agent.
+	rc := d.Ref
+	if d.docID != "" {
+		rc = RefContext{Task: d.docID}
+	}
+
+	// Tar stream transfer (agent.transfer_mode: tar): a request per tree.
+	if tarMode, compression := d.TarTransfer(); tarMode &&
+		(artefact_type == "namespace" || artefact_type == "artefact") {
+		return d.downloadTreeArchive(artefact_type, id, target, compression, rc, filters, nil)
+	}
+
+	switch {
+	case artefact_type == "namespace":
+		n, err := NamespaceResolve(d, id, rc)
+		if err != nil {
+			d.AppendTaskOutput("[Download] Failed resolving namespace " + id + ": " + err.Error() + "\n")
+			return err
+		}
+		entries, err = NamespaceEntries(d, n.ID, rc)
 		if err != nil {
 			d.AppendTaskOutput("[Download] Failed getting namespace artefact list" + "\n")
 			return err
 		}
-		to_download = id
-	} else if artefact_type == "storage" {
-		list, err = d.StorageFileList(id)
+		to_download = n.Path
+	case artefact_type == "storage" && d.storageKey != nil:
+		// Encrypted download: the agent lists the files with the task
+		// route and the ticket of the handshake (no storage routes).
+		entries, err = d.taskStorageFiles(id)
 		if err != nil {
-			d.AppendTaskOutput("[Download] Failed getting storage file list" + "\n")
+			d.AppendTaskOutput("[Download] Failed getting storage file list: " + err.Error() + "\n")
 			return err
 		}
-		var storage_data storageci.Storage
-
-		req := &schema.Request{
-			Route:   v1.Schema.GetStorageRoute("show"),
-			Options: map[string]interface{}{":id": id},
-			Target:  &storage_data,
-		}
-
-		err := d.Handle(req)
+		to_download = id
+	case artefact_type == "storage":
+		s, err := StorageResolve(d, id, rc)
 		if err != nil {
 			d.AppendTaskOutput("Downloading failed during retrieveing storage data : " + err.Error() + "\n")
 			return err
 		}
-
-		to_download = storage_data.Path
-
-	} else if artefact_type == "artefact" {
-		list, err = d.TaskFileList(id)
+		entries, err = StorageEntries(d, s.ID, rc)
+		if err != nil {
+			d.AppendTaskOutput("[Download] Failed getting storage file list" + "\n")
+			return err
+		}
+		to_download = s.Path
+	case artefact_type == "artefact":
+		list, err := d.TaskFileList(id)
 		if err != nil {
 			d.AppendTaskOutput("[Download] Failed getting task artefacts list" + "\n")
 			return err
 		}
-		to_download = id
+		for _, f := range list {
+			entries = append(entries, blobstore.Entry{Path: f})
+		}
+		to_download, err = d.TaskArtefactsKey(id)
+		if err != nil {
+			d.AppendTaskOutput("[Download] Failed getting the task " + id + ": " + err.Error() + "\n")
+			return err
+		}
+	default:
+		return errors.New("invalid artefact type " + artefact_type)
 	}
 
 	err = os.MkdirAll(target, os.ModePerm)
@@ -182,7 +200,8 @@ func (d *Fetcher) DownloadArtefactsGeneric(id, target, artefact_type string, fil
 	}
 	d.AppendTaskOutput("[Download] " + artefact_type + " artefacts from " + id + "\n")
 	success := true
-	for _, file := range list {
+	for _, entry := range entries {
+		file := entry.Path
 		trials := 5
 		done := true
 		skipped := false
@@ -202,6 +221,16 @@ func (d *Fetcher) DownloadArtefactsGeneric(id, target, artefact_type string, fil
 			continue
 		}
 
+		if entry.Symlink != "" {
+			// The link is recreated, its target is never downloaded.
+			if err := createSafeSymlink(target, file, entry.Symlink); err != nil {
+				d.AppendTaskOutput("[Download] Symlink " + file + " skipped: " + err.Error() + "\n")
+			} else {
+				d.AppendTaskOutput("[Download] Symlink " + file + " -> " + entry.Symlink + "\n")
+			}
+			continue
+		}
+
 		reldir, _ := filepath.Split(file)
 		for done {
 
@@ -214,10 +243,25 @@ func (d *Fetcher) DownloadArtefactsGeneric(id, target, artefact_type string, fil
 				d.AppendTaskOutput("[Download] Error: " + err.Error() + "\n")
 				return err
 			}
-			location := d.BaseURL + "/" + artefact_type + "/" + to_download + utils.PathEscape(file)
+			location := d.BaseURL + d.Config.GetWeb().BuildURI("") + "/" + artefact_type + "/" +
+				utils.PathEscape(to_download) + utils.PathEscape(file)
+			encrypted := artefact_type == "storage" && d.storageKey != nil
+			if encrypted {
+				// Encrypted download with the session key negotiated on
+				// task setup (ticket in header). The files are decrypted
+				// on inject phase.
+				route := v1.Schema.GetTaskRoute("storage_download").InterpolatePath(
+					map[string]interface{}{":id": d.docID, ":sid": id})
+				location = d.BaseURL + d.Config.GetWeb().BuildURI("") +
+					strings.TrimSuffix(route, "/*") + utils.PathEscape(file)
+			}
 
 			d.AppendTaskOutput("[Download]  " + location + " to " + filepath.Join(target, file) + "\n")
-			if ok, err := d.Download(location, filepath.Join(target, file)); !ok {
+			download := d.Download
+			if encrypted {
+				download = d.downloadStorageEncrypted
+			}
+			if ok, err := download(location, filepath.Join(target, file)); !ok {
 				d.AppendTaskOutput("[Download] failed : " + err.Error() + "\n")
 				trials--
 			} else {
@@ -249,19 +293,25 @@ func responseSuccess(resp *http.Response) bool {
 }
 
 func (d *Fetcher) DownloadResource(url string, dst io.Writer, rateLimit int64) (bool, error) {
-	request, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return false, err
-	}
-	d.setAuthHeader(request)
+	return d.downloadResource(url, path.Base(url), dst, rateLimit)
+}
 
-	client := d.newHttpClient()
-	response, err := client.Do(request)
+// downloadResource downloads the url in dst reporting the progress
+// with the name in input.
+func (d *Fetcher) downloadResource(url, name string, dst io.Writer, rateLimit int64) (bool, error) {
+	t, err := d.doRequest(&restRequest{
+		Method: http.MethodGet,
+		Url:    url,
+		Header: http.Header{},
+		Retry:  true,
+	})
 	if err != nil {
 		return false, err
 	}
-	defer response.Body.Close()
-	body := response.Body
+	defer t.Rip()
+
+	response := t.Response
+	var body io.Reader = response.Body
 	if rateLimit != 0 {
 		body = flowrate.NewReader(response.Body, 1024*rateLimit)
 	}
@@ -270,7 +320,9 @@ func (d *Fetcher) DownloadResource(url string, dst io.Writer, rateLimit int64) (
 		return false, errors.New("Error: " + response.Status)
 	}
 
-	_, err = io.Copy(dst, body)
+	progress := d.startProgress(ProgressDownload, name, response.ContentLength)
+	_, err = io.Copy(dst, &progressReader{r: body, p: progress})
+	progress.Done(err)
 	if err != nil {
 		return false, err
 	}
@@ -292,23 +344,32 @@ func (d *Fetcher) Download(url, where string) (bool, error) {
 	}
 	defer output.Close()
 
-	return d.DownloadResource(url, output, d.Config.GetAgent().DownloadRateLimit)
+	return d.downloadResource(url, where, output, d.Config.GetAgent().DownloadRateLimit)
 }
 
-func (f *Fetcher) UploadStorageFile(storageid, fullpath, relativepath string) error {
+// UploadStorageFile uploads a file in the storage (reference resolved
+// with the context of the fetcher).
+func (f *Fetcher) UploadStorageFile(ref, fullpath, relativepath string) error {
 	_, file := filepath.Split(fullpath)
 
+	id, err := storageID(f, ref, f.Ref)
+	if err != nil {
+		return err
+	}
 	req := &schema.Request{
 		Route: v1.Schema.GetStorageRoute("upload"),
 		Options: map[string]interface{}{
-			"name":      file,
-			"path":      relativepath,
-			"storageid": storageid,
+			"name": file,
+			"path": relativepath,
+			":id":  id,
 		},
 	}
 
 	if err := f.HandleUploadLargeFile(req, "file", fullpath, f.ChunkSize); err != nil {
-		f.AppendTaskOutput("[Upload] Error while uploading artefact " + file + ": " + err.Error() + "\n")
+		if f.docID != "" {
+			// Called by an agent: report the error on the task output.
+			f.AppendTaskOutput("[Upload] Error while uploading artefact " + file + ": " + err.Error() + "\n")
+		}
 		return err
 	}
 	return nil
@@ -331,9 +392,9 @@ func (f *Fetcher) UploadArtefact(fullpath, relativepath string) error {
 	req := &schema.Request{
 		Route: v1.Schema.GetTaskRoute("artefact_upload"),
 		Options: map[string]interface{}{
-			"name":   file,
-			"path":   relativepath,
-			"taskid": f.docID,
+			"name": file,
+			"path": relativepath,
+			":id":  f.docID,
 		},
 	}
 
@@ -344,20 +405,168 @@ func (f *Fetcher) UploadArtefact(fullpath, relativepath string) error {
 	return nil
 }
 
-func (f *Fetcher) UploadNamespaceFile(namespace, fullpath, relativepath string) error {
+// UploadNamespaceFile uploads a file in the namespace (reference
+// resolved with the context of the fetcher).
+func (f *Fetcher) UploadNamespaceFile(ref, fullpath, relativepath string) error {
 	_, file := filepath.Split(fullpath)
 
+	id, err := namespaceID(f, ref, f.Ref)
+	if err != nil {
+		return err
+	}
 	req := &schema.Request{
 		Route: v1.Schema.GetNamespaceRoute("upload"),
 		Options: map[string]interface{}{
-			"name":      file,
-			"path":      relativepath,
-			"namespace": namespace,
+			"name": file,
+			"path": relativepath,
+			":id":  id,
 		},
 	}
+	return f.HandleUploadLargeFile(req, "file", fullpath, f.ChunkSize)
+}
 
-	if err := f.HandleUploadLargeFile(req, "file", fullpath, f.ChunkSize); err != nil {
+// TaskArtefactsKey returns the key of the artefacts of the task
+// (<org>/<project>/users/<user>/<task>).
+func (f *Fetcher) TaskArtefactsKey(id string) (string, error) {
+	data, err := f.GetTask(id)
+	if err != nil {
+		return "", err
+	}
+	var t struct {
+		ID           string `json:"ID"`
+		ArtefactsKey string `json:"artefacts_key"`
+	}
+	if err := json.Unmarshal(data, &t); err != nil {
+		return "", err
+	}
+	if t.ArtefactsKey != "" {
+		return t.ArtefactsKey, nil
+	}
+	return id, nil
+}
+
+// createSafeSymlink creates the symlink file (relative to the directory
+// root) with the target only when the target is relative and stays
+// inside root: a link never exposes the files outside of the downloaded
+// tree. An existing file is replaced.
+func createSafeSymlink(root, file, target string) error {
+	rel := strings.TrimPrefix(filepath.ToSlash(file), "/")
+	if err := blobstore.ValidateSymlink("root", "root/"+rel, target); err != nil {
 		return err
 	}
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), os.ModePerm); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(p); err == nil {
+		if fi.IsDir() {
+			return errors.New("a directory with the same name exists")
+		}
+		os.Remove(p)
+	}
+	return os.Symlink(target, p)
+}
+
+// uploadLink uploads a symlink with the form of the upload route.
+func (f *Fetcher) uploadLink(route schema.Route, id, relativepath, name, target string) error {
+	res, err := f.HandleAPIResponse(&schema.Request{
+		Route: route,
+		Options: map[string]interface{}{
+			":id":     id,
+			"path":    relativepath,
+			"name":    name,
+			"symlink": target,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if res.Status != "ok" {
+		if res.Error != "" {
+			return errors.New(res.Error)
+		}
+		return errors.New("upload of the symlink failed")
+	}
+	return nil
+}
+
+// UploadArtefactSymlink uploads a symlink in the artefacts of the task.
+func (f *Fetcher) UploadArtefactSymlink(relativepath, name, target string) error {
+	return f.uploadLink(v1.Schema.GetTaskRoute("artefact_upload"), f.docID, relativepath, name, target)
+}
+
+// UploadNamespaceSymlink uploads a symlink in the namespace.
+func (f *Fetcher) UploadNamespaceSymlink(ref, relativepath, name, target string) error {
+	id, err := namespaceID(f, ref, f.Ref)
+	if err != nil {
+		return err
+	}
+	return f.uploadLink(v1.Schema.GetNamespaceRoute("upload"), id, relativepath, name, target)
+}
+
+// UploadStorageSymlink uploads a symlink in the storage.
+func (f *Fetcher) UploadStorageSymlink(ref, relativepath, name, target string) error {
+	id, err := storageID(f, ref, f.Ref)
+	if err != nil {
+		return err
+	}
+	return f.uploadLink(v1.Schema.GetStorageRoute("upload"), id, relativepath, name, target)
+}
+
+// DownloadArtefactsWithSpec downloads a namespace (kind "namespace") or
+// the artefacts of a task (kind "artefact") as tar stream selected and
+// renamed by the specfile (always tar, whatever the transfer mode).
+func (d *Fetcher) DownloadArtefactsWithSpec(id, target, kind string, filters []string, spec *tfspecs.SpecFile) error {
+	rc := d.Ref
+	if d.docID != "" {
+		rc = RefContext{Task: d.docID}
+	}
+	return d.downloadTreeArchive(kind, id, target, d.TransferCompression(), rc, filters, spec)
+}
+
+// downloadTreeArchive downloads a namespace or the artefacts of a task
+// as tar stream and extracts it in target.
+func (d *Fetcher) downloadTreeArchive(kind, id, target, compression string, rc RefContext,
+	filters []string, spec *tfspecs.SpecFile) error {
+	var route schema.Route
+	exportRoute := ""
+	opts := map[string]interface{}{}
+	if kind == "namespace" {
+		n, err := NamespaceResolve(d, id, rc)
+		if err != nil {
+			d.AppendTaskOutput("[Download] Failed resolving namespace " + id + ": " + err.Error() + "\n")
+			return err
+		}
+		route = v1.Schema.GetNamespaceRoute("archive")
+		exportRoute = "namespace"
+		opts = rc.options(map[string]interface{}{":id": n.ID})
+	} else {
+		route = v1.Schema.GetTaskRoute("artefact_archive")
+		opts[":id"] = id
+	}
+	var report *archive.Report
+	var err error
+	if spec != nil {
+		if exportRoute == "namespace" {
+			route = v1.Schema.GetNamespaceRoute("archive_export")
+		} else {
+			route = v1.Schema.GetTaskRoute("artefact_archive_export")
+		}
+		d.AppendTaskOutput("[Download] " + kind + " " + id + " as tar stream with specfile (" + compression + ")\n")
+		report, err = d.ExportArchive(route, opts,
+			archive.ExportRequest{Compression: compression, Filters: filters, Spec: spec}, target)
+	} else {
+		d.AppendTaskOutput("[Download] " + kind + " " + id + " as tar stream (" + compression + ")\n")
+		report, err = d.DownloadArchive(route, opts, target, compression, filters)
+	}
+	if err != nil {
+		d.AppendTaskOutput("[Download] failed: " + err.Error() + "\n")
+		return err
+	}
+	for _, s := range report.Skipped {
+		d.AppendTaskOutput("[Download] skipped unsafe entry " + s + "\n")
+	}
+	d.AppendTaskOutput(fmt.Sprintf("[Download] %d files (%d bytes), %d symlinks\n",
+		report.Files, report.Bytes, report.Symlinks))
 	return nil
 }

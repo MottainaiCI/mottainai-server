@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package arangodb
@@ -32,21 +15,28 @@ import (
 
 	arango "github.com/arangodb/go-driver"
 	"github.com/arangodb/go-driver/http"
-	"github.com/mudler/anagent"
 )
 
 type Database struct {
-	*anagent.Anagent
 	Endpoints                []string
 	Database, DBUser, DBPass string
 	CertPath, KeyPath        string
 }
+
+// Collections of the entities managed with the generic document API
+// (pkg/orgmanager).
+const (
+	NamespaceColl = "Namespaces"
+	StorageColl   = "Storages"
+)
 
 var Collections = []string{
 	WebHookColl, TaskColl, SecretColl,
 	UserColl, PlansColl, PipelinesColl, NodeColl, NamespaceColl,
 	TokenColl, ArtefactColl, StorageColl, OrganizationColl,
 	SettingColl, QueueColl, NodeQueuesColl,
+	ProjectColl, TaskStatsColl, ResourceACLColl, AgentTokenColl,
+	BootstrapColl,
 }
 
 func (d *Database) GetCollectionName(entity entities.MottainaiEntity) (ans string) {
@@ -81,16 +71,14 @@ func (d *Database) GetCollectionName(entity entities.MottainaiEntity) (ans strin
 		ans = QueueColl
 	case entities.NodeQueues:
 		ans = NodeQueuesColl
+	case entities.Projects:
+		ans = ProjectColl
 	}
 	return
 }
 
 func New(db, u, p, cp, kp string, e []string) *Database {
-	return &Database{Anagent: anagent.New(), Database: db, Endpoints: e, CertPath: cp, KeyPath: kp, DBUser: u, DBPass: p}
-}
-
-func (d *Database) GetAgent() *anagent.Anagent {
-	return d.Anagent
+	return &Database{Database: db, Endpoints: e, CertPath: cp, KeyPath: kp, DBUser: u, DBPass: p}
 }
 
 func (d *Database) createCollections() error {
@@ -121,9 +109,7 @@ func (d *Database) Init() {
 	d.IndexPlan()
 	d.IndexTask()
 	d.IndexNode()
-	d.IndexNamespace()
 	d.IndexArtefacts()
-	d.IndexStorage()
 	d.IndexUser()
 	d.IndexToken()
 	d.IndexOrganization()
@@ -133,6 +119,11 @@ func (d *Database) Init() {
 	d.IndexWebHook()
 	d.IndexNodeQueue()
 	d.IndexQueue()
+	d.IndexProject()
+	d.IndexTaskStats()
+	d.IndexResourceACL()
+	d.IndexProjectItems()
+	d.IndexAgent()
 }
 
 func (d *Database) AddIndex(coll string, i []string) error {
@@ -270,9 +261,15 @@ func (d *Database) RestoreDoc(coll, id string, t map[string]interface{}) error {
 }
 
 func (d *Database) FindDoc(coll string, searchquery string) (map[string]interface{}, error) {
+	return d.FindDocBind(searchquery, nil)
+}
+
+// FindDocBind runs the query with the bind variables: the values from
+// the users must be always passed as bind variables.
+func (d *Database) FindDocBind(searchquery string, bindVars map[string]interface{}) (map[string]interface{}, error) {
 	res := make(map[string]interface{})
 	ctx := context.Background()
-	cursor, err := d.DB().Query(ctx, searchquery, nil)
+	cursor, err := d.DB().Query(ctx, searchquery, bindVars)
 	if err != nil {
 		return nil, err
 	}

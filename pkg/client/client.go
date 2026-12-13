@@ -1,52 +1,34 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-Some code portions and re-implemented design are also coming
-from the Gogs project, which is using the go-macaron framework and was
-really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package client
 
 import (
 	"bytes"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
-	"io/ioutil"
-	"log"
 	"mime/multipart"
 	"net/http"
-	"os"
 	"strconv"
-	"time"
+	"strings"
 
+	archive "github.com/MottainaiCI/mottainai-server/pkg/archive"
+	tfspecs "github.com/geaaru/tar-formers/pkg/specs"
+
+	guard "github.com/geaaru/rest-guard/pkg/guard"
+	specs "github.com/geaaru/rest-guard/pkg/specs"
 	"github.com/mxk/go-flowrate/flowrate"
 
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
 	event "github.com/MottainaiCI/mottainai-server/pkg/event"
+	nodes "github.com/MottainaiCI/mottainai-server/pkg/nodes"
 	queues "github.com/MottainaiCI/mottainai-server/pkg/queues"
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
-
-	"github.com/mudler/anagent"
+	storagecrypt "github.com/MottainaiCI/mottainai-server/pkg/storagecrypt"
 )
 
 var _ HttpClient = &Fetcher{}
@@ -63,7 +45,8 @@ type HttpClient interface {
 	UploadFile(string, string) error
 	FailTask(string)
 	SetTaskField(string, string) (event.APIResponse, error)
-	RegisterNode(string, string, bool, map[string]int, []string, int) (event.APIResponse, error)
+	// The remotes of the ssh executor are sent at the first registration.
+	RegisterNode(string, string, bool, map[string]int, []string, int, ...nodes.Remote) (event.APIResponse, error)
 	Doc(string)
 	SetUploadChunkSize(int)
 	SetupTask() (event.APIResponse, error)
@@ -73,17 +56,18 @@ type HttpClient interface {
 	StreamOutput(io.Reader)
 	RunTask()
 
-	StorageDelete(id string) (event.APIResponse, error)
-	StorageRemovePath(id, path string) (event.APIResponse, error)
-	StorageCreate(t string) (event.APIResponse, error)
 	SettingCreate(data map[string]interface{}) (event.APIResponse, error)
 	SettingRemove(id string) (event.APIResponse, error)
 	SettingUpdate(data map[string]interface{}) (event.APIResponse, error)
 	PlanDelete(id string) (event.APIResponse, error)
 	PlanCreate(taskdata map[string]interface{}) (event.APIResponse, error)
 	SetBaseURL(url string)
-	SetAgent(a *anagent.Anagent)
 	SetActiveReport(b bool)
+	// SetProgress sets the progress trackers of uploads and downloads.
+	SetProgress(p ProgressFactory)
+	// SetLogger sets the receiver of the messages of the transfers
+	// when the client isn't used by a task.
+	SetLogger(l func(string))
 	SetToken(t string)
 	SetBasicUsername(u string)
 	SetBasicPassword(p string)
@@ -116,6 +100,15 @@ type HttpClient interface {
 	UploadArtefactRetry(fullpath, relativepath string, trials int) error
 	UploadArtefact(fullpath, relativepath string) error
 	UploadNamespaceFile(namespace, fullpath, relativepath string) error
+	UploadNamespaceSymlink(ref, relativepath, name, target string) error
+	UploadStorageSymlink(ref, relativepath, name, target string) error
+	UploadArtefactSymlink(relativepath, name, target string) error
+	// Tar stream transfer (agent.transfer_mode: tar).
+	TarTransfer() (bool, string)
+	TransferCompression() string
+	UploadArtefactsArchive(dir, compression string, ignore []string, spec *tfspecs.SpecFile) (*archive.Report, error)
+	UploadNamespaceArchive(ref, dir, compression string, ignore []string, spec *tfspecs.SpecFile) (*archive.Report, error)
+	DownloadArtefactsWithSpec(id, target, kind string, filters []string, spec *tfspecs.SpecFile) error
 	UserCreate(data map[string]interface{}) (event.APIResponse, error)
 	UserRemove(id string) (event.APIResponse, error)
 	UserUpdate(id string, data map[string]interface{}) (event.APIResponse, error)
@@ -123,18 +116,13 @@ type HttpClient interface {
 	UserUnset(id, t string) (event.APIResponse, error)
 	PipelineDelete(id string) (event.APIResponse, error)
 	PipelineCreate(taskdata map[string]interface{}) (event.APIResponse, error)
-	NamespaceDelete(id string) (event.APIResponse, error)
-	NamespaceRemovePath(id, path string) (event.APIResponse, error)
-	NamespaceClone(from, to string) (event.APIResponse, error)
-	NamespaceAppend(id, name string) (event.APIResponse, error)
-	NamespaceTag(id, tag string) (event.APIResponse, error)
-	NamespaceCreate(t string) (event.APIResponse, error)
 	GetBaseURL() (url string)
-	CreateNode() (event.APIResponse, error)
+	// SetRefContext sets the context of the relative references of
+	// namespaces and storages.
+	SetRefContext(RefContext)
 	RemoveNode(id string) (event.APIResponse, error)
-	NodesTask(key string, target interface{}) error
-	NamespaceFileList(namespace string) ([]string, error)
-	StorageFileList(storage string) ([]string, error)
+	// NodeSelfTasks returns the tasks of the node of the calling agent.
+	NodeSelfTasks(target interface{}) error
 	TaskFileList(task string) ([]string, error)
 	DownloadArtefactsGeneric(id, target, artefact_type string, filters []string) error
 	Download(url, where string) (bool, error)
@@ -152,12 +140,21 @@ type HttpClient interface {
 	NodeQueueGetTasks(id string) (queues.NodeQueues, error)
 
 	// Queue methods
-	QueueCreate(name string) (event.APIResponse, error)
+	// QueueCreate creates the queue of the organization (id).
+	QueueCreate(orgID, name string) (event.APIResponse, error)
 	QueueDelete(qid string) (event.APIResponse, error)
 	QueueGetQid(name string) (string, error)
 	QueueAddTaskInProgress(qid, taskid string) (event.APIResponse, error)
 	QueueDelTaskInProgress(qid, taskid string) (event.APIResponse, error)
 	QueueDelTaskInWaiting(qid, taskid string) (event.APIResponse, error)
+
+	// Storage encryption
+	TaskStorageKey(taskid string) (*storagecrypt.Key, error)
+	SetStorageKey(k *storagecrypt.Key)
+	GetStorageKey() *storagecrypt.Key
+
+	// Daily task statistics
+	StatsDaily(from, to string, target interface{}) error
 }
 
 type Fetcher struct {
@@ -166,14 +163,40 @@ type Fetcher struct {
 	docID     string
 	// TODO: this could be handled directly from Config
 	Token string
+	// Agent token and node id used by the agents (see NewAgentClient).
+	AgentToken string
+	NodeID     string
 	// TODO: this could be handled directly from Config
 	TrustedCert   string
 	Username      string
 	Pass          string
 	Jar           *http.CookieJar
-	Agent         *anagent.Anagent
 	ActiveReports bool
 	Config        *setting.Config
+
+	// Retries and RetryIntervalMs are used for idempotent requests.
+	Retries         int
+	RetryIntervalMs int
+
+	// Guard is the rest-guard instance used to execute the requests.
+	Guard *guard.RestGuard
+	// Service is the rest-guard service of the Mottainai server
+	// (built from BaseURL) used for idempotent requests.
+	Service        *specs.RestService
+	serviceNoRetry *specs.RestService
+	guardErr       error
+
+	// Key of the task used to download the storages encrypted.
+	storageKey *storagecrypt.Key
+
+	// Context of the relative references of namespaces and storages
+	// (organization and project) used by the CLI.
+	Ref RefContext
+
+	// Progress trackers of the transfers and logger of the messages
+	// when the client isn't used by a task (CLI).
+	progress ProgressFactory
+	logger   func(string)
 }
 
 func NewTokenClient(host, token string, config *setting.Config) HttpClient {
@@ -205,18 +228,27 @@ func NewFetcher(docID string, config *setting.Config) HttpClient {
 
 func NewBasicClient(config *setting.Config) HttpClient {
 	// Basic constructor
-	f := &Fetcher{Config: config, ChunkSize: 512}
+	f := &Fetcher{
+		Config:          config,
+		ChunkSize:       512,
+		Retries:         DefaultRetries,
+		RetryIntervalMs: DefaultRetryIntervalMs,
+	}
 
 	if len(config.GetGeneral().TLSCert) > 0 {
 		f.TrustedCert = config.GetGeneral().TLSCert
 	}
+
+	// NOTE: the error (for example an invalid trusted cert) is
+	// returned on the first request.
+	f.GetGuard()
+
 	return f
 }
 
-func New(docID string, a *anagent.Anagent, config *setting.Config) HttpClient {
+func New(docID string, config *setting.Config) HttpClient {
 	f := NewClient(config.GetWeb().AppURL, config)
 	f.Doc(docID)
-	f.SetAgent(a)
 	return f
 }
 
@@ -226,10 +258,10 @@ func (f *Fetcher) GetBaseURL() (url string) {
 }
 func (f *Fetcher) SetBaseURL(url string) {
 	f.BaseURL = url
+	f.rebuildServices()
 }
-func (f *Fetcher) SetAgent(a *anagent.Anagent) {
-	f.Agent = a
-}
+func (f *Fetcher) SetRefContext(r RefContext) { f.Ref = r }
+
 func (f *Fetcher) SetActiveReport(b bool) {
 	f.ActiveReports = b
 }
@@ -249,59 +281,17 @@ func (f *Fetcher) Doc(id string) {
 	f.docID = id
 }
 
-func (f *Fetcher) newHttpClient() *http.Client {
-
-	c := &http.Client{Timeout: time.Second * time.Duration(f.Config.GetGeneral().ClientTimeout)}
-
-	if len(f.TrustedCert) > 0 {
-		rootCAs, _ := x509.SystemCertPool()
-
-		if rootCAs == nil {
-			rootCAs = x509.NewCertPool()
-		}
-
-		// Read in the cert file
-		certs, err := ioutil.ReadFile(f.TrustedCert)
-		if err != nil {
-			log.Fatalf("Failed to append %q to RootCAs: %v", f.TrustedCert, err)
-		}
-
-		// Append our cert to the system pool
-		if ok := rootCAs.AppendCertsFromPEM(certs); !ok {
-			log.Println("No certs appended, using system certs only")
-		}
-
-		// Trust the augmented cert pool in our client
-		config := &tls.Config{
-			RootCAs: rootCAs,
-		}
-		tr := &http.Transport{TLSClientConfig: config}
-		c.Transport = tr
-	}
-
-	insecure := os.Getenv("INSECURE")
-	if insecure == "1" {
-		tr := &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true,
-			},
-		}
-		c.Transport = tr
-	}
-
-	if f.Jar != nil {
-		c.Jar = *f.Jar
-	}
-	return c
-}
-
 func (f *Fetcher) SetUploadChunkSize(s int) {
 	f.ChunkSize = s
 }
 
 func (f *Fetcher) setAuthHeader(r *http.Request) *http.Request {
-	if len(f.Token) > 0 {
+	if len(f.AgentToken) > 0 {
+		r.Header.Set("Authorization", nodes.AgentAuthScheme+" "+f.AgentToken)
+		if f.NodeID != "" {
+			r.Header.Set(nodes.NodeIDHeader, f.NodeID)
+		}
+	} else if len(f.Token) > 0 {
 		r.Header.Add("Authorization", "token "+f.Token)
 	} else if len(f.Username) > 0 && len(f.Pass) > 0 {
 		r.Header.Add("Authorization", "Basic "+
@@ -313,22 +303,21 @@ func (f *Fetcher) setAuthHeader(r *http.Request) *http.Request {
 }
 
 func (f *Fetcher) HandleRaw(req *schema.Request, fn func(io.ReadCloser) error) error {
-	var err error
-
-	hclient := f.newHttpClient()
 	baseurl := f.BaseURL + f.Config.GetWeb().BuildURI("")
+	// The schema helper is used to compute method, url, query
+	// and body of the request. The request is then executed
+	// through rest-guard.
 	request, err := req.NewAPIHTTPRequest(baseurl)
 	if err != nil {
 		return err
 	}
 
-	f.setAuthHeader(request)
-
-	req.Response, err = hclient.Do(request)
+	t, err := f.doRequest(newRestRequestFromHTTP(request))
 	if err != nil {
 		return err
 	}
-	defer req.Response.Body.Close()
+	defer t.Rip()
+	req.Response = t.Response
 
 	return fn(req.Response.Body)
 }
@@ -367,12 +356,8 @@ func (f *Fetcher) HandleUploadLargeFile(request *schema.Request, paramName strin
 	option := request.Options
 	baseurl := f.BaseURL + f.Config.GetWeb().BuildURI("")
 
-	//open file and retrieve info
-	file, err := os.Open(filePath)
-	if err != nil {
-		return err
-	}
-	fi, err := file.Stat()
+	//open file and retrieve info. Symlinks are never followed.
+	file, fi, err := openRegularNoFollow(filePath)
 	if err != nil {
 		return err
 	}
@@ -385,6 +370,10 @@ func (f *Fetcher) HandleUploadLargeFile(request *schema.Request, paramName strin
 	mpWriter := multipart.NewWriter(byteBuf)
 
 	for key, value := range option {
+		// The interpolations of the path aren't fields of the form.
+		if strings.HasPrefix(key, ":") {
+			continue
+		}
 		err = mpWriter.WriteField(key, value.(string))
 		if err != nil {
 			return err
@@ -415,6 +404,14 @@ func (f *Fetcher) HandleUploadLargeFile(request *schema.Request, paramName strin
 	rd, wr := io.Pipe()
 	defer rd.Close()
 
+	name := fi.Name()
+	if p, ok := option["path"].(string); ok && p != "" {
+		name = strings.TrimSuffix(p, "/") + "/" + name
+	}
+	progress := f.startProgress(ProgressUpload, name, fi.Size())
+	var uploadErr error
+	defer func() { progress.Done(uploadErr) }()
+
 	go func() {
 		defer wr.Close()
 
@@ -422,13 +419,27 @@ func (f *Fetcher) HandleUploadLargeFile(request *schema.Request, paramName strin
 		_, _ = wr.Write(multi)
 
 		//write file
+		if chunkSize <= 0 {
+			chunkSize = 32 * 1024
+		}
 		buf := make([]byte, chunkSize)
 		for {
 			n, err := file.Read(buf)
-			if err != nil {
+			if n > 0 {
+				if _, werr := wr.Write(buf[:n]); werr != nil {
+					return
+				}
+				progress.Add(int64(n))
+			}
+			if err == io.EOF {
 				break
 			}
-			_, _ = wr.Write(buf[:n])
+			if err != nil {
+				// Abort the request: a truncated file must not be
+				// stored as a valid upload.
+				wr.CloseWithError(err)
+				return
+			}
 		}
 		//write boundary
 		_, _ = wr.Write(lastBoundary)
@@ -440,45 +451,51 @@ func (f *Fetcher) HandleUploadLargeFile(request *schema.Request, paramName strin
 		return err
 	}
 
+	var body io.Reader = rd
 	// XXX: Yeah, this is just a fancier way of reading slowly from kernel buffers, i know.
 	if f.Config.GetAgent().UploadRateLimit != 0 {
 		f.AppendTaskOutput("Upload with bandwidth limit of: " + strconv.FormatInt(1024*f.Config.GetAgent().UploadRateLimit, 10) + "\n")
-		reader := flowrate.NewReader(io.Reader(rd), 1024*f.Config.GetAgent().UploadRateLimit)
-		request.Body = reader
-		req, err = request.NewAPIHTTPRequest(baseurl)
-		if err != nil {
-			return err
-		}
+		body = flowrate.NewReader(io.Reader(rd), 1024*f.Config.GetAgent().UploadRateLimit)
 	}
 
-	f.setAuthHeader(req)
+	rr := newRestRequestFromHTTP(req)
+	rr.Header.Set("Content-Type", contentType)
+	rr.Header.Set("Connection", "keep-alive")
+	rr.TransferEncoding = []string{"chunked"}
+	rr.ContentLength = -1 //totalSize
+	// The body is a stream: no retries (see UploadArtefactRetry) and
+	// no client timeout.
+	rr.Retry = false
+	rr.NoTimeout = true
+	used := false
+	rr.GetBody = func() (io.ReadCloser, error) {
+		if used {
+			return nil, errors.New("upload body already consumed")
+		}
+		used = true
+		return io.NopCloser(body), nil
+	}
 
-	req.TransferEncoding = []string{"chunked"}
-
-	req.Header.Set("Content-Type", contentType)
-	req.ContentLength = -1 //totalSize
-	req.ProtoMajor = 1
-	req.ProtoMinor = 1
-	req.Header.Add("Connection", "keep-alive")
-
-	//process request
-	client := f.newHttpClient()
-	client.Timeout = 0
-	resp, err := client.Do(req)
+	t, err := f.doRequest(rr)
 	if err != nil {
+		uploadErr = err
 		return err
 	}
-	defer resp.Body.Close()
-	req.Response = resp
+	defer t.Rip()
+	resp := t.Response
+	request.Response = resp
 
-	body := &bytes.Buffer{}
-	_, err = body.ReadFrom(resp.Body)
+	respBody := &bytes.Buffer{}
+	_, err = respBody.ReadFrom(resp.Body)
 	if err != nil {
+		uploadErr = err
 		return err
 	}
 
 	if resp.StatusCode != 200 {
-		return errors.New("[Upload] Error while uploading " + filePath + ": " + strconv.Itoa(resp.StatusCode))
+		uploadErr = errors.New("[Upload] Error while uploading " + filePath + ": " +
+			strconv.Itoa(resp.StatusCode) + uploadErrorDetail(respBody.Bytes()))
+		return uploadErr
 	}
 
 	return nil

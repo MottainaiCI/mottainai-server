@@ -1,33 +1,20 @@
 /*
-
-Copyright (C) 2019 Ettore Di Giacinto <mudler@gentoo.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package mottainai
 
 import (
-	"errors"
-	database "github.com/MottainaiCI/mottainai-server/pkg/db"
-	logging "github.com/MottainaiCI/mottainai-server/pkg/logging"
-	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	"github.com/mudler/anagent"
-	logrus "github.com/sirupsen/logrus"
+	"context"
+	"fmt"
 	"strconv"
 	"time"
+
+	database "github.com/MottainaiCI/mottainai-server/pkg/db"
+	runner "github.com/MottainaiCI/mottainai-server/pkg/runner"
+	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
+	logrus "github.com/sirupsen/logrus"
 )
 
 // Monitor state of tasks and nodes
@@ -35,22 +22,26 @@ import (
 // we annotate in the task field the reason for the abort (agent unreachable).
 // In the same way, we need to notice whenever an agent goes offline for long time, and abort all the running tasks assigned to it.
 
-// Starts the watcher
+// HealthCheckRun registers the healthcheck job on the server runner.
 func (m *Mottainai) HealthCheckRun(interval int) error {
-
-	m.Invoke(func(l *logging.Logger) {
-		l.WithFields(logrus.Fields{
-			"component": "server_healthcheck",
-			"interval":  interval,
-		}).Info("Starting")
-	})
-
-	runner := anagent.New()
-	runner.TimerSeconds(int64(interval), true, func() { m.Invoke(m.HealthCheck) })
-
-	go runner.Start()
-
-	return errors.New("Failed to start the healthcheck runner")
+	if interval <= 0 {
+		return fmt.Errorf("invalid healthcheck interval %d", interval)
+	}
+	m.Logger.WithFields(logrus.Fields{
+		"component": "server_healthcheck",
+		"interval":  interval,
+	}).Info("Starting")
+	_, err := m.Runner.Every("server_healthcheck",
+		time.Duration(interval)*time.Second,
+		func(ctx context.Context, j *runner.Job) {
+			if err := m.HealthCheck(m.DB, m.Config); err != nil {
+				m.Logger.WithFields(logrus.Fields{
+					"component": "server_healthcheck",
+					"error":     err.Error(),
+				}).Error("Healthcheck failed")
+			}
+		})
+	return err
 }
 
 // Idempotent action
@@ -99,13 +90,14 @@ func (m *Mottainai) CheckTasksDeadline(d *database.Database, config *setting.Con
 			}
 
 			if int(now.Sub(last_update).Seconds()) > config.GetWeb().TaskDeadline {
-				m.Invoke(func(l *logging.Logger) {
+				func() {
+					l := m.Logger
 					l.WithFields(logrus.Fields{
 						"component": "server_healthcheck",
 						"action":    "abort",
 						"task":      t.ID,
 					}).Info("Exceeded task deadline (" + strconv.Itoa(config.GetWeb().TaskDeadline) + "s)")
-				})
+				}()
 				e = MarkTaskAborted(t.ID, "No updates to the task since "+now.Sub(last_update).String(), d)
 				if e != nil {
 					return e
@@ -139,13 +131,14 @@ func (m *Mottainai) CheckNodesDeadline(d *database.Database, config *setting.Con
 			}
 			for _, t := range tasks {
 				if t.Node == n.ID {
-					m.Invoke(func(l *logging.Logger) {
+					func() {
+						l := m.Logger
 						l.WithFields(logrus.Fields{
 							"component": "server_healthcheck",
 							"action":    "abort",
 							"task":      t.ID,
 						}).Info("Exceeded node deadline (" + strconv.Itoa(config.GetWeb().TaskDeadline) + "s)")
-					})
+					}()
 					e = MarkTaskAborted(t.ID, "Didn't heard from the node since "+now.Sub(last_update).String(), d)
 					if e != nil {
 						return e

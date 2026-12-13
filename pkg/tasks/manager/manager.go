@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2021  Daniele Rondina <geaaru@sabayonlinux.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package agenttasks
@@ -41,24 +24,26 @@ const (
 )
 
 type TaskManager struct {
-	NodeId        string
-	NodeUniqueId  string
-	Fetcher       client.HttpClient
-	Players       *TaskHandler
-	RunningTasks  map[string]int64
-	ExpiringTasks map[string]int64
-	ClosingPhase  bool
+	NodeId       string
+	NodeUniqueId string
+	// Id of the agent token (akey of the node queue).
+	TokenId string
+	// Max number of tasks executed at the same time (the effective
+	// concurrency returned by the server). 0 means no limit.
+	MaxConcurrency int
+	Fetcher        client.HttpClient
+	Players        *TaskHandler
+	RunningTasks   map[string]int64
+	ExpiringTasks  map[string]int64
+	ClosingPhase   bool
 
 	Mutex sync.Mutex
 }
 
 func NewTaskManager(config *setting.Config) *TaskManager {
 	ans := &TaskManager{
-		Players: GenDefaultTaskHandler(config),
-		Fetcher: client.NewTokenClient(
-			config.GetWeb().AppURL,
-			config.GetAgent().ApiKey,
-			config),
+		Players:       GenDefaultTaskHandler(config),
+		Fetcher:       client.NewAgentClientFromConfig(config),
 		RunningTasks:  make(map[string]int64, 0),
 		ExpiringTasks: make(map[string]int64, 0),
 		ClosingPhase:  false,
@@ -178,7 +163,7 @@ func (tm *TaskManager) HandleTask(tid, qname string) error {
 		fmt.Println(msg)
 
 		_, err_del := tm.Fetcher.NodeQueueDelTask(
-			tm.Players.Config.GetAgent().AgentKey,
+			tm.TokenId,
 			tm.NodeId,
 			qname,
 			tid,
@@ -199,7 +184,7 @@ func (tm *TaskManager) HandleTask(tid, qname string) error {
 		fmt.Println(msg)
 
 		_, err_del := tm.Fetcher.NodeQueueDelTask(
-			tm.Players.Config.GetAgent().AgentKey,
+			tm.TokenId,
 			tm.NodeId,
 			qname,
 			task_info.ID,
@@ -223,7 +208,7 @@ func (tm *TaskManager) HandleTask(tid, qname string) error {
 		fmt.Println(msg)
 
 		_, err_del := tm.Fetcher.NodeQueueDelTask(
-			tm.Players.Config.GetAgent().AgentKey,
+			tm.TokenId,
 			tm.NodeId,
 			qname,
 			task_info.ID,
@@ -237,6 +222,15 @@ func (tm *TaskManager) HandleTask(tid, qname string) error {
 			task_info.ID, qname))
 
 		return errors.New(msg)
+	}
+
+	if tm.MaxConcurrency > 0 && len(tm.RunningTasks) >= tm.MaxConcurrency {
+		// The task remains in the node queue: it will be processed on
+		// the next keepalive.
+		fmt.Println(fmt.Sprintf(
+			"Reached max concurrency (%d). Task %s postponed.",
+			tm.MaxConcurrency, tid))
+		return nil
 	}
 
 	tm.RunningTasks[tid] = time.Now().UTC().Unix()
@@ -318,7 +312,7 @@ func (tm *TaskManager) RunPlayer(task_info tasks.Task) error {
 	for taskNotRemoved && op <= maxRetries {
 
 		apires, err_del := tm.Fetcher.NodeQueueDelTask(
-			tm.Players.Config.GetAgent().AgentKey,
+			tm.TokenId,
 			tm.NodeId,
 			task_info.Queue,
 			task_info.ID,

@@ -1,20 +1,6 @@
 /*
-
-Copyright (C) 2019  Ettore Di Giacinto <mudler@gentoo.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package client_test
@@ -31,8 +17,8 @@ import (
 	tasks "github.com/MottainaiCI/mottainai-server/pkg/tasks"
 	executors "github.com/MottainaiCI/mottainai-server/pkg/tasks/executors"
 
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
 
 	. "github.com/MottainaiCI/mottainai-server/pkg/client"
 	helpers "github.com/MottainaiCI/mottainai-server/tests/helpers"
@@ -94,7 +80,7 @@ var _ = Describe("Client", func() {
 				Expect(err).ToNot(HaveOccurred())
 				fetcher.Doc(helpers.Tasks[0])
 
-				fixture1 := filepath.Join(helpers.Config.GetStorage().ArtefactPath, helpers.Tasks[0], "simple")
+				fixture1 := filepath.Join(helpers.Config.GetStorage().ArtefactPath, helpers.TaskArtefactsDir(helpers.Tasks[0]), "simple")
 				os.MkdirAll(fixture1, os.ModePerm)
 
 				for _, f := range fixtures {
@@ -102,7 +88,7 @@ var _ = Describe("Client", func() {
 				}
 
 				// Create a fake artefact for task id 11111
-				fixture2 := filepath.Join(helpers.Config.GetStorage().ArtefactPath, helpers.Tasks[0], "#test:")
+				fixture2 := filepath.Join(helpers.Config.GetStorage().ArtefactPath, helpers.TaskArtefactsDir(helpers.Tasks[0]), "#test:")
 				os.MkdirAll(fixture2, os.ModePerm)
 				for _, f := range fixtures {
 					helpers.CreateFile(10, filepath.Join(fixture2, f))
@@ -141,7 +127,7 @@ var _ = Describe("Client", func() {
 				_, err = fetcher.AppendTaskOutput("foobar")
 				Expect(err).ToNot(HaveOccurred())
 
-				logfile := filepath.Join(helpers.Config.GetStorage().ArtefactPath, helpers.Tasks[0], "build_"+helpers.Tasks[0]+".log")
+				logfile := filepath.Join(helpers.Config.GetStorage().ArtefactPath, helpers.TaskArtefactsDir(helpers.Tasks[0]), "build_"+helpers.Tasks[0]+".log")
 				_, err = os.Stat(logfile)
 				Expect(err).ToNot(HaveOccurred())
 
@@ -161,7 +147,7 @@ var _ = Describe("Client", func() {
 				e := executors.TaskExecutor{MottainaiClient: fetcher, Context: executors.NewExecutorContext(), Config: helpers.Config}
 				e.Report("hunk1", "mottainai")
 
-				logfile := filepath.Join(helpers.Config.GetStorage().ArtefactPath, helpers.Tasks[0], "build_"+helpers.Tasks[0]+".log")
+				logfile := filepath.Join(helpers.Config.GetStorage().ArtefactPath, helpers.TaskArtefactsDir(helpers.Tasks[0]), "build_"+helpers.Tasks[0]+".log")
 				_, err = os.Stat(logfile)
 				Expect(err).ToNot(HaveOccurred())
 
@@ -190,13 +176,22 @@ var _ = Describe("Client", func() {
 				Expect(err).ToNot(HaveOccurred())
 				defer os.RemoveAll(download2) // clean up
 
-				ev, err := fetcher.NamespaceCreate("test")
-				ExpectSuccessfulResponse(ev, err)
+				rc := RefContext{Org: "org-test", Project: "project-test"}
+				_, err = NamespaceCreate(fetcher, NamespaceSpec{
+					Organization: rc.Org, Project: rc.Project, Name: "test2"})
+				Expect(err).ToNot(HaveOccurred())
 
-				ev, err = fetcher.NamespaceTag(helpers.Tasks[0], "test2")
-				ExpectSuccessfulResponse(ev, err)
+				report, err := NamespaceTag(fetcher, "~/test2", rc, helpers.Tasks[0])
+				Expect(err).ToNot(HaveOccurred())
+				Expect(len(report.Copied)).To(BeNumerically(">", 0))
 
-				fetcher.DownloadArtefactsFromNamespace("test2", download, []string{})
+				// A second tag copies nothing: the files are unchanged.
+				report, err = NamespaceTag(fetcher, "~/test2", rc, helpers.Tasks[0])
+				Expect(err).ToNot(HaveOccurred())
+				Expect(report.Copied).To(BeEmpty())
+
+				fetcher.SetRefContext(rc)
+				Expect(fetcher.DownloadArtefactsFromNamespace("~/test2", download, []string{})).To(Succeed())
 				for _, f := range fixtures {
 					_, err = os.Stat(filepath.Join(download, "simple", f))
 					Expect(err).ToNot(HaveOccurred())
@@ -204,10 +199,9 @@ var _ = Describe("Client", func() {
 					Expect(err).ToNot(HaveOccurred())
 				}
 
-				ev, err = fetcher.NamespaceRemovePath("test2", "simple/fixture1")
-				ExpectSuccessfulResponse(ev, err)
+				Expect(NamespaceRemovePaths(fetcher, "~/test2", rc, "simple/fixture1")).To(Succeed())
 
-				fetcher.DownloadArtefactsFromNamespace("test2", download2, []string{})
+				Expect(fetcher.DownloadArtefactsFromNamespace("~/test2", download2, []string{})).To(Succeed())
 				_, err = os.Stat(filepath.Join(download2, "simple", "fixture1"))
 				Expect(err).To(HaveOccurred())
 
@@ -218,9 +212,7 @@ var _ = Describe("Client", func() {
 					Expect(err).ToNot(HaveOccurred())
 				}
 
-				ev, err = fetcher.NamespaceDelete("test2")
-				ExpectSuccessfulResponse(ev, err)
-
+				Expect(NamespaceDelete(fetcher, "~/test2", rc)).To(Succeed())
 			})
 		})
 
@@ -244,31 +236,17 @@ var _ = Describe("Client", func() {
 			})
 		})
 
-		Context("Node", func() {
-			It("Can create, update and remove them", func() {
-				fetcher, err := NewFakeClient()
-				Expect(err).ToNot(HaveOccurred())
-				fetcher.Doc(helpers.Tasks[0])
-
-				ev, err := fetcher.CreateNode()
-				id := ev.ID
-				ExpectSuccessfulResponse(ev, err)
-
-				ev, err = fetcher.RemoveNode(id)
-				ExpectSuccessfulResponse(ev, err)
-
-			})
-		})
-
 		Context("Storage", func() {
 			It("Can create and update them", func() {
 				fetcher, err := NewFakeClient()
 				Expect(err).ToNot(HaveOccurred())
 				fetcher.Doc(helpers.Tasks[0])
 
-				ev, err := fetcher.StorageCreate("teststorage1")
-				id := ev.ID
-				ExpectSuccessfulResponse(ev, err)
+				st, err := StorageCreate(fetcher, StorageSpec{
+					Organization: "org-test", Project: "project-test", Name: "teststorage1"})
+				Expect(err).ToNot(HaveOccurred())
+				Expect(st.Path).To(Equal("org/org-test/project-test/users/test/teststorage1"))
+				id := st.ID
 
 				testfile := filepath.Join(dir, "test")
 				helpers.CreateFile(10, testfile)
@@ -280,7 +258,7 @@ var _ = Describe("Client", func() {
 				err = fetcher.UploadStorageFile(id, testfile, "/foo")
 				Expect(err).ToNot(HaveOccurred())
 
-				list, err := fetcher.StorageFileList(id)
+				list, err := StorageFiles(fetcher, id, RefContext{})
 				Expect(len(list)).To(Equal(2))
 				Expect(list[0]).To(Equal("/foo/test"))
 				Expect(list[1]).To(Equal("/test"))
@@ -298,8 +276,7 @@ var _ = Describe("Client", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(sum2 == sum).To(Equal(true))
 
-				ev, err = fetcher.StorageDelete(id)
-				ExpectSuccessfulResponse(ev, err)
+				Expect(StorageDelete(fetcher, id, RefContext{})).To(Succeed())
 
 			})
 		})
@@ -375,7 +352,8 @@ var _ = Describe("Client", func() {
 				Expect(err).ToNot(HaveOccurred())
 				fetcher.Doc(helpers.Tasks[0])
 				pipeline := &tasks.Pipeline{
-					Name: "Test",
+					Name:      "Test",
+					ProjectID: helpers.ProjectID,
 					Tasks: map[string]tasks.Task{
 						"test": tasks.Task{
 							Name: "test",
@@ -396,17 +374,27 @@ var _ = Describe("Client", func() {
 				Expect(err).ToNot(HaveOccurred())
 				fetcher.Doc(helpers.Tasks[0])
 
-				ev, err := fetcher.SetupTask()
+				// Status and result of the task are updated by the agent
+				// of the node of the task.
+				agent, err := helpers.NewAgentClient()
+				Expect(err).ToNot(HaveOccurred())
+				agent.Doc(helpers.Tasks[0])
+
+				ev, err := agent.SetupTask()
 				ExpectSuccessfulResponse(ev, err)
 
 				ev, err = fetcher.StopTask(helpers.Tasks[0])
 				ExpectSuccessfulResponse(ev, err)
 
-				ev, err = fetcher.SetTaskResult("error")
+				ev, err = agent.SetTaskResult("error")
 				ExpectSuccessfulResponse(ev, err)
 
-				ev, err = fetcher.SetTaskStatus("done")
+				ev, err = agent.SetTaskStatus("done")
 				ExpectSuccessfulResponse(ev, err)
+
+				// The setup of the task is reserved to the agents.
+				ev, _ = fetcher.SetupTask()
+				Expect(ev.Error).To(ContainSubstring("Only agents"))
 
 				ev, err = fetcher.CloneTask(helpers.Tasks[0])
 				ExpectSuccessfulResponse(ev, err)
@@ -415,8 +403,13 @@ var _ = Describe("Client", func() {
 				ExpectSuccessfulResponse(ev, err)
 				newtask := ev.ID
 
-				ev, err = fetcher.SetTaskField("output", "test")
+				ev, err = agent.SetTaskField("exit_status", "1")
 				ExpectSuccessfulResponse(ev, err)
+
+				// Only a subset of fields can be updated (the output is
+				// appended with the masking of the secrets).
+				ev, _ = agent.SetTaskField("output", "test")
+				Expect(ev.Error).To(ContainSubstring("can't be updated"))
 
 				ev, err = fetcher.TaskDelete(newtask)
 				ExpectSuccessfulResponse(ev, err)
@@ -442,7 +435,7 @@ var _ = Describe("Client", func() {
 					Target:  &s,
 					Options: map[string]interface{}{"id": id},
 				}
-				err = fetcher.Handle(req)
+				err = fetcher.Handle(&req)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(s.OwnerId).To(Equal(helpers.UserID))
 				Expect(s.ID).To(Equal(id))
@@ -453,7 +446,7 @@ var _ = Describe("Client", func() {
 					Target:  &s,
 					Options: map[string]interface{}{"name": "test"},
 				}
-				err = fetcher.Handle(req)
+				err = fetcher.Handle(&req)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(s.Secret).To(Equal("ok"))
 				Expect(s.OwnerId).To(Equal(helpers.UserID))

@@ -1,237 +1,224 @@
 /*
-
-Copyright (C) 2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package static
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
+	"errors"
+	"io/fs"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 
+	blobstore "github.com/MottainaiCI/mottainai-server/pkg/blobstore"
 	context "github.com/MottainaiCI/mottainai-server/pkg/context"
-	logging "github.com/MottainaiCI/mottainai-server/pkg/logging"
-	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
 	logrus "github.com/sirupsen/logrus"
 
-	"strings"
-	"sync"
-
-	macaron "gopkg.in/macaron.v1"
+	echo "github.com/labstack/echo/v5"
 )
 
-//TODO: Handle auth view permission
-// Also add to task / namespaces the visibility : public, internal(signed in), group(in org/group/project), user (only the owner)
-
-// FIXME: to be deleted.
-type staticMap struct {
-	lock sync.RWMutex
-	data map[string]*http.Dir
+// Options of the static handlers.
+type Options struct {
+	// Prefix of the URL (e.g. "artefact"): the handler is registered on
+	// <app path>/<prefix>/*.
+	Prefix string
+	// IndexFile served for the directories (index.html by default).
+	IndexFile string
+	// ETag adds the ETag header.
+	ETag bool
+	// NoSymlinks disables the symlinks: a path with a symlink in any
+	// component (under the root directory) is not served.
+	NoSymlinks  bool
+	SkipLogging bool
+	// FileSystem (by default the directory).
+	FileSystem http.FileSystem
 }
-
-func (sm *staticMap) Set(dir *http.Dir) {
-	sm.lock.Lock()
-	defer sm.lock.Unlock()
-
-	sm.data[string(*dir)] = dir
-}
-
-func (sm *staticMap) Get(name string) *http.Dir {
-	sm.lock.RLock()
-	defer sm.lock.RUnlock()
-
-	return sm.data[name]
-}
-
-func (sm *staticMap) Delete(name string) {
-	sm.lock.Lock()
-	defer sm.lock.Unlock()
-
-	delete(sm.data, name)
-}
-
-var statics = staticMap{sync.RWMutex{}, map[string]*http.Dir{}}
 
 // staticFileSystem implements http.FileSystem interface.
 type staticFileSystem struct {
-	dir *http.Dir
+	dir        http.Dir
+	noSymlinks bool
 }
 
-func newStaticFileSystem(directory string) staticFileSystem {
+func newStaticFileSystem(directory string, noSymlinks bool) staticFileSystem {
 	if !filepath.IsAbs(directory) {
-		directory = filepath.Join(macaron.Root, directory)
+		if wd, err := os.Getwd(); err == nil {
+			directory = filepath.Join(wd, directory)
+		}
 	}
-	dir := http.Dir(directory)
-	statics.Set(&dir)
-	return staticFileSystem{&dir}
+	return staticFileSystem{dir: http.Dir(directory), noSymlinks: noSymlinks}
 }
 
-// Static returns a middleware handler that serves static files in the given directory.
-func Static(directory string, accessControlAllowOrigin string, config *setting.Config,
-	staticOpt ...macaron.StaticOptions) macaron.Handler {
-	opt := prepareStaticOptions(directory, config, staticOpt)
-
-	return func(ctx *context.Context, log *logging.Logger, config *setting.Config) {
-		staticHandler(ctx, log, config, opt, func(ctx *context.Context) bool { return true }, accessControlAllowOrigin)
+func (sfs staticFileSystem) Open(name string) (http.File, error) {
+	if !sfs.noSymlinks {
+		return sfs.dir.Open(name)
 	}
+	return openNoSymlinks(string(sfs.dir), name)
 }
 
-func AuthStatic(fn func(*context.Context) bool, directory string, accessControlAllowOrigin string,
-	config *setting.Config, staticOpt ...macaron.StaticOptions) macaron.Handler {
-	opt := prepareStaticOptions(directory, config, staticOpt)
-
-	return func(ctx *context.Context, log *logging.Logger, config *setting.Config) {
-		staticHandler(ctx, log, config, opt, fn, accessControlAllowOrigin)
+// openNoSymlinks opens the file name under root checking with lstat
+// that no component is a symlink. The final file is opened with
+// O_NOFOLLOW.
+func openNoSymlinks(root, name string) (http.File, error) {
+	p, fi, err := blobstore.LstatNoFollow(root, name)
+	if err != nil {
+		return nil, err
 	}
+	if fi == nil {
+		return nil, os.ErrNotExist
+	}
+	switch {
+	case fi.Mode()&fs.ModeSymlink != 0:
+		return nil, blobstore.ErrSymlink
+	case fi.IsDir():
+		return os.Open(p)
+	case fi.Mode().IsRegular():
+		f, _, err := blobstore.OpenNoFollow(p)
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
+	}
+	return nil, os.ErrNotExist
 }
 
-func prepareStaticOptions(dir string, config *setting.Config, options []macaron.StaticOptions) macaron.StaticOptions {
-	var opt macaron.StaticOptions
-	if len(options) > 0 {
-		opt = options[0]
-	}
-	return prepareStaticOption(dir, config, opt)
+func isSymlinkError(err error) bool {
+	return errors.Is(err, blobstore.ErrSymlink) || errors.Is(err, blobstore.ErrNotDir)
 }
-func prepareStaticOption(dir string, config *setting.Config, opt macaron.StaticOptions) macaron.StaticOptions {
-	// Defaults
-	if len(opt.IndexFile) == 0 {
+
+func prepareOptions(dir string, opt Options) Options {
+	if opt.IndexFile == "" {
 		opt.IndexFile = "index.html"
 	}
-	// Normalize the prefix if provided
 	if opt.Prefix != "" {
-		// Ensure we have a leading '/'
 		if opt.Prefix[0] != '/' {
 			opt.Prefix = "/" + opt.Prefix
 		}
-		// Remove any trailing '/'
 		opt.Prefix = strings.TrimRight(opt.Prefix, "/")
 	}
 	if opt.FileSystem == nil {
-		opt.FileSystem = newStaticFileSystem(dir)
+		opt.FileSystem = newStaticFileSystem(dir, opt.NoSymlinks)
 	}
 	return opt
 }
-func (fs staticFileSystem) Open(name string) (http.File, error) {
-	return fs.dir.Open(name)
+
+// requestFile returns the path of the file requested (relative to the
+// prefix). ok is false if the path isn't under the prefix.
+func requestFile(c *context.Context, prefix string) (string, bool) {
+	file, err := c.Config().GetWeb().NormalizePath(c.Request().URL.Path)
+	if err != nil {
+		return "", false
+	}
+	if prefix != "" {
+		if !strings.HasPrefix(file, prefix) {
+			return "", false
+		}
+		file = file[len(prefix):]
+	}
+	if file == "" {
+		file = "/"
+	}
+	if file[0] != '/' {
+		return "", false
+	}
+	return file, true
 }
 
-func staticHandler(ctx *context.Context, log *logging.Logger,
-	config *setting.Config, opt macaron.StaticOptions,
-	fn func(*context.Context) bool, accessControlAllowOrigin string) bool {
+// Static returns the handler that serves the files of the directory
+// without authentication.
+func Static(directory string, opt Options) echo.HandlerFunc {
+	return authStatic(func(*context.Context) bool { return true }, directory, opt)
+}
 
-	if ctx.Req.Method != "GET" && ctx.Req.Method != "HEAD" {
-		return false
-	}
+// AuthStatic serves the files of artefacts, namespaces and storages
+// (dir backend) when fn authorizes the request. Symlinks are never
+// served to avoid exposing the files of other namespaces/storages.
+func AuthStatic(fn func(*context.Context) bool, directory string, opt Options) echo.HandlerFunc {
+	opt.NoSymlinks = true
+	return authStatic(fn, directory, opt)
+}
 
-	var denormalized bool = true
-	var file string
-	var err error
-
-	file = ctx.Req.URL.Path
-	// if we have a prefix, filter requests by stripping the prefix
-	if opt.Prefix != "" {
-		if !config.GetWeb().HasPrefixURL(file, opt.Prefix) {
-			return false
+func authStatic(fn func(*context.Context) bool, directory string, opt Options) echo.HandlerFunc {
+	opt = prepareOptions(directory, opt)
+	return context.V(func(ctx *context.Context) {
+		file, ok := requestFile(ctx, opt.Prefix)
+		if !ok {
+			ctx.NotFound()
+			return
 		}
-		// Drop application prefix if defined
-		file, err = config.GetWeb().NormalizePath(file)
-		if err != nil {
-			return false
+		if !fn(ctx) {
+			ctx.NotFound()
+			return
 		}
-		denormalized = false
-		file = file[len(opt.Prefix):]
-		if file != "" && file[0] != '/' {
-			return false
-		}
+		serveFile(ctx, opt, file)
+	})
+}
 
-	}
-	if !fn(ctx) {
-		return false
-	}
+// GenerateETag generates an ETag from the size, the name and the
+// modification time of the file.
+func GenerateETag(fileSize, fileName, modTime string) string {
+	h := sha1.Sum([]byte(fileSize + fileName + modTime))
+	return "\"" + hex.EncodeToString(h[:]) + "\""
+}
 
-	if denormalized {
-		// Drop application prefix if defined
-		file, err = config.GetWeb().NormalizePath(file)
-		if err != nil {
-			return false
-		}
-	}
+func serveFile(ctx *context.Context, opt Options, file string) {
 	f, err := opt.FileSystem.Open(file)
 	if err != nil {
-		return false
+		ctx.NotFound()
+		return
 	}
 	defer f.Close()
 
 	fi, err := f.Stat()
 	if err != nil {
-		return true // File exists but fail to open.
+		ctx.NotFound()
+		return
 	}
 
 	// Try to serve index file
 	if fi.IsDir() {
 		// Redirect if missing trailing slash.
-		if !strings.HasSuffix(ctx.Req.URL.Path, "/") {
-			http.Redirect(ctx.Resp, ctx.Req.Request, ctx.Req.URL.Path+"/", http.StatusFound)
-			return true
+		if !strings.HasSuffix(ctx.Request().URL.Path, "/") {
+			http.Redirect(ctx.Response(), ctx.Request(), ctx.Request().URL.Path+"/", http.StatusFound)
+			return
 		}
 
 		file = path.Join(file, opt.IndexFile)
 		f, err = opt.FileSystem.Open(file)
 		if err != nil {
-			return false // Discard error.
+			ctx.NotFound()
+			return
 		}
 		defer f.Close()
 
 		fi, err = f.Stat()
 		if err != nil || fi.IsDir() {
-			return true
+			ctx.NotFound()
+			return
 		}
 	}
 
 	if !opt.SkipLogging {
-		log.WithFields(logrus.Fields{
+		ctx.Log().WithFields(logrus.Fields{
 			"component": "web",
 			"path":      file,
 		}).Info("Serving static")
 	}
-	if len(accessControlAllowOrigin) > 0 {
-		// Set CORS headers for browser-based git clients
-		ctx.Resp.Header().Set("Access-Control-Allow-Origin", accessControlAllowOrigin)
-		ctx.Resp.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-
-		ctx.Header().Set("Access-Control-Allow-Origin", accessControlAllowOrigin)
-		ctx.Header().Set("Access-Control-Allow-Credentials", "true")
-		ctx.Header().Set("Access-Control-Max-Age", "3600")
-		ctx.Header().Set("Access-Control-Allow-Headers", "Content-Type, Access-Control-Allow-Headers, Authorization, X-Requested-With")
-	}
-	// Add an Expires header to the static content
-	if opt.Expires != nil {
-		ctx.Resp.Header().Set("Expires", opt.Expires())
-	}
-
 	if opt.ETag {
-		tag := macaron.GenerateETag(string(fi.Size()), fi.Name(), fi.ModTime().UTC().Format(http.TimeFormat))
-		ctx.Resp.Header().Set("ETag", tag)
+		// The modtime with nanoseconds permits to detect a file replaced
+		// within the same second.
+		tag := GenerateETag(strconv.FormatInt(fi.Size(), 10), fi.Name(),
+			fi.ModTime().UTC().Format(time.RFC3339Nano))
+		ctx.Response().Header().Set("ETag", tag)
 	}
 
-	http.ServeContent(ctx.Resp, ctx.Req.Request, file, fi.ModTime(), f)
-	return true
+	http.ServeContent(ctx.Response(), ctx.Request(), file, fi.ModTime(), f)
 }

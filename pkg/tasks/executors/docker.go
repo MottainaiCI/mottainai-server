@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package agenttasks
@@ -55,7 +38,11 @@ func (e *DockerExecutor) Prune() {
 }
 
 func (d *DockerExecutor) Setup(docID string) error {
-	d.TaskExecutor.Setup(docID)
+	// NOTE: the errors of the setup (e.g. secrets not available) stop
+	// the task.
+	if err := d.TaskExecutor.Setup(docID); err != nil {
+		return err
+	}
 	docker_client, err := docker.NewClient(d.Config.GetAgent().DockerEndpoint)
 	if err != nil {
 		return (errors.New("Endpoint:" + d.Config.GetAgent().DockerEndpoint + " Error: " + err.Error()))
@@ -71,7 +58,10 @@ func purgeImageName(image string) string {
 func (d *DockerExecutor) HandleCacheImagePush(req StateRequest, task_info tasks.Task) {
 	if len(task_info.CacheImage) > 0 {
 		d.Report("Saving container to " + req.CacheImage)
-		d.CommitImage(req.ContainerID, req.CacheImage, "latest")
+		if err := d.commitCacheImage(req.ContainerID, req.CacheImage); err != nil {
+			d.Report("Failed commit of the cache image: " + err.Error())
+			return
+		}
 		// Push image, if a cache_registry is configured in the node
 		if err := d.PushImage(req.CacheImage); err != nil {
 			d.Report("Failed pushing image to cache registry: " + err.Error())
@@ -176,10 +166,20 @@ func (d *DockerExecutor) Play(docID string) (int, error) {
 	}
 
 	instruction.SetTaskEnvVariables(&task_info, d.Context)
+	// Secrets: env variables of the container and files bind mounted
+	// read-only from the tmpfs directory of the agent.
+	d.InjectSecretsEnv(instruction)
+	if d.Context.SecretsDir != "" {
+		instruction.AddMount(d.Context.SecretsDir + ":" + tasks.SecretsContainerDir + ":ro")
+	}
 	instruction.Report(d)
 	d.Context.Report(d)
 
 	if err := d.DownloadArtefacts(mapping.ArtefactPath, mapping.StoragePath); err != nil {
+		return 1, err
+	}
+	// Inject: decrypt the storages in the directory mounted on the container.
+	if err := d.InjectStorage(mapping.StoragePath); err != nil {
 		return 1, err
 	}
 	d.Report(">> Creating container..")
@@ -269,6 +269,32 @@ func (d *DockerExecutor) Handle(req StateRequest, mapping ArtefactMapping) (int,
 		}
 	}
 
+}
+
+// commitCacheImage commits the container without the secret env
+// variables in the image config (the secret files are bind mounted and
+// never committed).
+func (d *DockerExecutor) commitCacheImage(containerID, repo string) error {
+	if len(d.secretEnvs()) == 0 {
+		_, err := d.CommitImage(containerID, repo, "latest")
+		return err
+	}
+	c, err := d.DockerClient.InspectContainer(containerID)
+	if err != nil {
+		return err
+	}
+	cfg := *c.Config
+	cfg.Env = []string{}
+	for _, e := range c.Config.Env {
+		name := strings.SplitN(e, "=", 2)[0]
+		if !d.IsSecretEnv(name) && name != SecretsDirEnv {
+			cfg.Env = append(cfg.Env, e)
+		}
+	}
+	_, err = d.DockerClient.CommitContainer(docker.CommitContainerOptions{
+		Container: containerID, Repository: repo, Tag: "latest", Run: &cfg,
+	})
+	return err
 }
 
 func (d *DockerExecutor) CommitImage(containerID, repo, tag string) (string, error) {

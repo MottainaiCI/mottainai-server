@@ -1,30 +1,15 @@
 /*
-
-Copyright (C) 2017-2018 Ettore Di Giacinto <mudler@gentoo.org>
-              2021-2022 Daniele Rondina <geaaru@funtoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package setting
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"strings"
 
 	v "github.com/spf13/viper"
@@ -61,21 +46,30 @@ type WebConfig struct {
 	// TODO: TO rename in API URL
 	AppURL string `mapstructure:"application_url" json:"application_url,omitempty" yaml:"application_url,omitempty"`
 
-	// Replate old custom_path
-	TemplatePath string `mapstructure:"template_path" json:"template_path,omitempty" yaml:"template_path,omitempty"`
-
 	StaticRootPath string `mapstructure:"root_path" json:"root_path,omitempty" yaml:"root_path,omitempty"`
 
 	AccessControlAllowOrigin string `mapstructure:"access_control_allow_origin" json:"access_control_allow_origin,omitempty" yaml:"access_control_allow_origin,omitempty"`
 
 	// WebHook Parameters
-	EmbedWebHookServer     bool   `mapstructure:"embed_webhookserver" json:"embed_webhookserver,omitempty" yaml;"embed_webhookserver,omitempty"`
+	EmbedWebHookServer bool `mapstructure:"embed_webhookserver" json:"embed_webhookserver,omitempty" yaml:"embed_webhookserver,omitempty"`
+	// File with the id of the server instance (generated on the first
+	// start): the id is stable across restarts. Every server process
+	// on the same node needs its own file.
+	InstanceIDFile         string `mapstructure:"instance_id_file" json:"instance_id_file,omitempty" yaml:"instance_id_file,omitempty"`
 	AccessToken            string `mapstructure:"access_token" json:"access_token,omitempty" yaml:"access_token,omitempty"`
-	WebHookGitHubToken     string `mapstructure:"github_token" json:"github_token,omitempty" yaml:"github_token,omitempty"`
 	WebHookGitHubTokenUser string `mapstructure:"github_token_user" json:"github_token_user,omitempty" yaml:"github_token_user,omitempty"`
-	WebHookGitHubSecret    string `mapstructure:"github_secret" json:"github_secret,omitempty" yaml:"github_secret,omitempty"`
-	WebHookGitHubCallback  string `mapstructure:"github_callback" json:"github_callback,omitempty" yaml:"github_callback,omitempty"`
-	WebHookToken           string `mapstructure:"webhook_token" json:"webhook_token,omitempty" yaml:"webhook_token,omitempty"`
+
+	WebHookToken string `mapstructure:"webhook_token" json:"webhook_token,omitempty" yaml:"webhook_token,omitempty"`
+
+	// Git forges integration (commit status reporting).
+	// GitHub uses github_token_user as API token.
+	WebHookGitLabURL     string `mapstructure:"gitlab_url" json:"gitlab_url,omitempty" yaml:"gitlab_url,omitempty"`
+	WebHookGitLabToken   string `mapstructure:"gitlab_token" json:"gitlab_token,omitempty" yaml:"gitlab_token,omitempty"`
+	WebHookGiteaURL      string `mapstructure:"gitea_url" json:"gitea_url,omitempty" yaml:"gitea_url,omitempty"`
+	WebHookGiteaToken    string `mapstructure:"gitea_token" json:"gitea_token,omitempty" yaml:"gitea_token,omitempty"`
+	WebHookForgejoURL    string `mapstructure:"forgejo_url" json:"forgejo_url,omitempty" yaml:"forgejo_url,omitempty"`
+	WebHookForgejoToken  string `mapstructure:"forgejo_token" json:"forgejo_token,omitempty" yaml:"forgejo_token,omitempty"`
+	WebHookStatusContext string `mapstructure:"webhook_status_context" json:"webhook_status_context,omitempty" yaml:"webhook_status_context,omitempty"`
 
 	LockPath     string `mapstructure:"lock_path" json:"lock_path,omitempty" yaml:"lock_path,omitempty"`
 	UploadTmpDir string `mapstructure:"upload_tmpdir" json:"upload_tmpdir,omitempty" yaml:"upload_tmpdir,omitempty"`
@@ -84,8 +78,25 @@ type WebConfig struct {
 	TaskDeadline        int `mapstructure:"task_deadline" json:"task_deadline,omitempty" yaml:"task_deadline,omitempty"`
 	NodeDeadline        int `mapstructure:"node_deadline" json:"node_deadline,omitempty" yaml:"node_deadline,omitempty"`
 
-	SessionProvider       string `mapstructure:"session_provider" json:"session_provider,omitempty" yaml:"session_provider,omitempty"`
-	SessionProviderConfig string `mapstructure:"session_provider_config" json:"session_provider_config,omitempty" yaml:"session_provider_config,omitempty"`
+	// Key (at least 32 chars, e.g. base64 of 32+ random bytes) used to
+	// sign and encrypt the session cookies. The sessions are stateless
+	// cookies: all the server instances must share the same key. When
+	// empty a random key is generated at start (the sessions are lost on
+	// restart and aren't shared between instances).
+	SessionKey string `mapstructure:"session_key" json:"session_key,omitempty" yaml:"session_key,omitempty"`
+	// SameSite of the session cookie: lax (default), strict or none.
+	// Use none (it requires https) when the dashboard is on another site
+	// (another registrable domain) than the server; the dashboards on a
+	// subdomain of the same domain work with lax.
+	SessionSameSite string `mapstructure:"session_same_site" json:"session_same_site,omitempty" yaml:"session_same_site,omitempty"`
+	// Validity of the API tokens of the users: a duration like 90d or
+	// 720h. token_default_ttl is used when the token is created without
+	// expiration (empty: never, or token_max_ttl when defined);
+	// token_max_ttl is the max validity (empty: unlimited).
+	TokenDefaultTTL string `mapstructure:"token_default_ttl" json:"token_default_ttl,omitempty" yaml:"token_default_ttl,omitempty"`
+	TokenMaxTTL     string `mapstructure:"token_max_ttl" json:"token_max_ttl,omitempty" yaml:"token_max_ttl,omitempty"`
+	// Validity of the sessions in seconds (default 14 days).
+	SessionMaxAge int `mapstructure:"session_max_age" json:"session_max_age,omitempty" yaml:"session_max_age,omitempty"`
 
 	//Pagination
 	MaxPageSize int `mapstructure:"max_page_size" json:"max_page_size,omitempty" yaml:"max_page_size,omitempty"`
@@ -97,11 +108,68 @@ type StorageConfig struct {
 	ArtefactPath  string `mapstructure:"artefact_path" json:"artefact_path,omitempty" yaml:"artefact_path,omitempty"`
 	NamespacePath string `mapstructure:"namespace_path" json:"namespace_path,omitempty" yaml:"namespace_path,omitempty"`
 	StoragePath   string `mapstructure:"storage_path" json:"storage_path,omitempty" yaml:"storage_path,omitempty"`
+
+	// Default TTL (seconds) of the Cache-Control header of the files of
+	// the namespaces (overridable per namespace). 0 means "no-cache":
+	// the clients and the CDN revalidate the files with the ETag.
+	NamespaceCacheTTL int `mapstructure:"namespace_cache_ttl" json:"namespace_cache_ttl" yaml:"namespace_cache_ttl"`
+
+	// Encrypt the storage files downloaded by the agents with the key
+	// exchanged on task setup (server side).
+	// Master key (base64, at least 32 bytes, like lxd-compose
+	// security.key) used to seal the storage tickets returned to the
+	// agents. When empty a random key is generated at server start
+	// (valid only for the process lifetime and a single server instance).
+	EncryptionKey string `mapstructure:"encryption_key" json:"encryption_key,omitempty" yaml:"encryption_key,omitempty"`
+	// Argon2id options used to derive the file and ticket keys
+	// (lxd-compose DKA options).
+	EncryptionDKA StorageEncryptionDKA `mapstructure:"encryption_dka" json:"encryption_dka" yaml:"encryption_dka"`
+	// Validity of the storage tickets in seconds. When 0
+	// web.task_deadline is used (6h when also 0).
+	EncryptionTicketTTL int `mapstructure:"encryption_ticket_ttl" json:"encryption_ticket_ttl,omitempty" yaml:"encryption_ticket_ttl,omitempty"`
+
+	// S3 backend options. Used when type is "s3".
+	S3 S3Config `mapstructure:"s3" json:"s3,omitempty" yaml:"s3,omitempty"`
+
+	// Quotas of the directories of organizations and namespaces.
+	Quota QuotaConfig `mapstructure:"quota" json:"quota,omitempty" yaml:"quota,omitempty"`
+}
+
+// StorageEncryptionDKA contains the Argon2id (derived key) options.
+type StorageEncryptionDKA struct {
+	TimeIterations uint32 `mapstructure:"time_iterations" json:"time_iterations" yaml:"time_iterations"`
+	// Memory in KiB
+	MemoryUsage uint32 `mapstructure:"memory_usage" json:"memory_usage" yaml:"memory_usage"`
+	KeyLength   uint32 `mapstructure:"key_length" json:"key_length" yaml:"key_length"`
+	Parallelism uint8  `mapstructure:"parallelism" json:"parallelism" yaml:"parallelism"`
+}
+
+type S3Config struct {
+	Endpoint  string `mapstructure:"endpoint" json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	Region    string `mapstructure:"region" json:"region,omitempty" yaml:"region,omitempty"`
+	Bucket    string `mapstructure:"bucket" json:"bucket,omitempty" yaml:"bucket,omitempty"`
+	AccessKey string `mapstructure:"access_key" json:"access_key,omitempty" yaml:"access_key,omitempty"`
+	SecretKey string `mapstructure:"secret_key" json:"secret_key,omitempty" yaml:"secret_key,omitempty"`
+	// Optional prefix applied to every object key.
+	Prefix string `mapstructure:"prefix" json:"prefix,omitempty" yaml:"prefix,omitempty"`
+	UseSSL bool   `mapstructure:"use_ssl" json:"use_ssl,omitempty" yaml:"use_ssl,omitempty"`
+	// Use path-style requests (needed by Silo/MinIO and others S3 compatible services).
+	PathStyle bool `mapstructure:"path_style" json:"path_style,omitempty" yaml:"path_style,omitempty"`
+	// Create the bucket if it doesn't exist.
+	CreateBucket bool `mapstructure:"create_bucket" json:"create_bucket,omitempty" yaml:"create_bucket,omitempty"`
+	// A bucket for every organization (<bucket_prefix><org>): the
+	// objects of the organization (namespaces, org storages, artefacts)
+	// are stored in its bucket, the personal storages in bucket. The
+	// buckets are created on the first write.
+	BucketPerOrg bool   `mapstructure:"bucket_per_org" json:"bucket_per_org,omitempty" yaml:"bucket_per_org,omitempty"`
+	BucketPrefix string `mapstructure:"bucket_prefix" json:"bucket_prefix,omitempty" yaml:"bucket_prefix,omitempty"`
+	// When > 0 downloads are served through a presigned URL valid for N seconds
+	// instead of being proxied by the server.
+	PresignedTTLSec int `mapstructure:"presigned_ttl_sec" json:"presigned_ttl_sec,omitempty" yaml:"presigned_ttl_sec,omitempty"`
 }
 
 type DatabaseConfig struct {
 	DBEngine string `mapstructure:"engine" json:"engine" yaml:"engine"`
-	DBPath   string `mapstructure:"db_path" json:"db_path,omitempty" yaml:"db_path,omitempty"`
 
 	Endpoints    []string `mapstructure:"db_endpoints" json:"db_endpoints,omitempty" yaml:"db_endpoints,omitempty"`
 	User         string   `mapstructure:"db_user" json:"db_user,omitempty" yaml:"db_user,omitempty"`
@@ -110,28 +178,41 @@ type DatabaseConfig struct {
 	CertPath     string   `mapstructure:"db_certpath" json:"db_certpath,omitempty" yaml:"db_certpath,omitempty"`
 	KeyPath      string   `mapstructure:"db_keypath" json:"db_keypath,omitempty" yaml:"db_keypath,omitempty"`
 
-	// Tiedot configs settings
-	TiedotDocMaxRoom    int  `mapstructure:"tiedot_doc_maxroom" json:"tiedot_doc_maxroom,omitempty" yaml:"tiedot_doc_maxroom,omitempty"`          // DocMaxRoom is the maximum size of a single document that will ever be accepted into database.
-	TiedotColFileGrowth int  `mapstructure:"tiedot_colfile_growth" json:"tiedot_colfile_growth,omitempty" yaml:"tiedot_colfile_growth,omitempty"` // ColFileGrowth is the size (in bytes) to grow collection data file when new documents have to fit in.
-	TiedotPerBucket     int  `mapstructure:"tiedot_per_bucket" json:"tiedot_per_bucket,omitempty" yaml:"tiedot_per_bucket,omitempty"`             // PerBucket is the number of entries pre-allocated to each hash table bucket.
-	TiedotHTFileGrowth  int  `mapstructure:"tiedot_htfilegrowth" json:"tiedot_htfilegrowth,omitempty" yaml:"tiedot_htfilegrowth,omitempty"`       /// HTFileGrowth is the size (in bytes) to grow hash table file to fit in more entries.
-	TiedotHashBits      uint `mapstructure:"tiedot_hashbits" json:"tiedot_hashbits,omitempty" yaml:"tiedot_hashbits,omitempty"`                   // HashBits is the number of bits to consider for hashing indexed key, also determines the initial number of buckets in a hash table file.
+	// MongoDB options. Used when engine is "mongodb".
+	// Example: mongodb://user:pass@host1:27017,host2:27017/?replicaSet=rs0
+	MongoURI         string `mapstructure:"mongo_uri" json:"mongo_uri,omitempty" yaml:"mongo_uri,omitempty"`
+	MongoTimeoutSec  int    `mapstructure:"mongo_timeout_sec" json:"mongo_timeout_sec,omitempty" yaml:"mongo_timeout_sec,omitempty"`
+	MongoMaxPoolSize uint64 `mapstructure:"mongo_max_pool_size" json:"mongo_max_pool_size,omitempty" yaml:"mongo_max_pool_size,omitempty"`
+	MongoTLSCAFile   string `mapstructure:"mongo_tls_ca" json:"mongo_tls_ca,omitempty" yaml:"mongo_tls_ca,omitempty"`
 }
 
 type AgentConfig struct {
-	SecretKey          string         `mapstructure:"secret_key" json:"secret_key,omitempty" yaml:"secret_key,omitempty"`
-	BuildPath          string         `mapstructure:"build_path" json:"build_path" yaml:"build_path"`
-	AgentConcurrency   int            `mapstructure:"concurrency" json:"concurrency,omitempty" yaml:"concurrency,omitempty"`
-	AgentKey           string         `mapstructure:"agent_key" json:"agent_key" yaml:"agent_key"`
-	ApiKey             string         `mapstructure:"api_key" json:"api_key" yaml:"api_key"`
-	PrivateQueue       int            `mapstructure:"private_queue" json:"private_queue,omitempty" yaml:"private_queue,omitempty"`
-	StandAlone         bool           `mapstructure:"standalone" json:"standalone,omitempty" yaml:"standalone,omitempty"`
-	DownloadRateLimit  int64          `mapstructure:"download_speed_limit" json:"download_speed_limit,omitempty" yaml:"download_speed_limit,omitempty"`
-	UploadRateLimit    int64          `mapstructure:"upload_speed_limit" json:"upload_speed_limit,omitempty" yaml:"upload_speed_limit,omitempty"`
-	Queues             map[string]int `mapstructure:"queues" json:"queues,omitempty" yaml:"queues,omitempty"`
-	UploadChunkSize    int            `mapstructure:"upload_chunk_size" json:"upload_chunk_size,omitempty" yaml:"upload_chunk_size,omitempty"`
-	SupportedExecutors []string       `mapstructure:"executor" json:"executor,omitempty" yaml:"executor,omitempty"`
-	ForceAgentId       string         `mapstructure:"force_agent_id" json:"force_agent_id,omitempty" yaml:"force_agent_id,omitempty"`
+	SecretKey        string `mapstructure:"secret_key" json:"secret_key,omitempty" yaml:"secret_key,omitempty"`
+	BuildPath        string `mapstructure:"build_path" json:"build_path" yaml:"build_path"`
+	AgentConcurrency int    `mapstructure:"concurrency" json:"concurrency,omitempty" yaml:"concurrency,omitempty"`
+	// Agent token of the organization (mta_<id>_<secret>). Alternatively
+	// TokenFile is the path of a file that contains the token.
+	Token     string `mapstructure:"token" json:"token,omitempty" yaml:"token,omitempty"`
+	TokenFile string `mapstructure:"token_file" json:"token_file,omitempty" yaml:"token_file,omitempty"`
+	// File where the agent stores its node id to keep it stable across
+	// restarts. Default: <dir of build_path>/.mottainai-agent-node-id
+	NodeIDFile string `mapstructure:"node_id_file" json:"node_id_file,omitempty" yaml:"node_id_file,omitempty"`
+	// Node id resolved at runtime (see ResolveNodeID): it isn't a
+	// configuration option.
+	NodeID            string         `mapstructure:"-" json:"-" yaml:"-"`
+	PrivateQueue      int            `mapstructure:"private_queue" json:"private_queue,omitempty" yaml:"private_queue,omitempty"`
+	StandAlone        bool           `mapstructure:"standalone" json:"standalone,omitempty" yaml:"standalone,omitempty"`
+	DownloadRateLimit int64          `mapstructure:"download_speed_limit" json:"download_speed_limit,omitempty" yaml:"download_speed_limit,omitempty"`
+	UploadRateLimit   int64          `mapstructure:"upload_speed_limit" json:"upload_speed_limit,omitempty" yaml:"upload_speed_limit,omitempty"`
+	Queues            map[string]int `mapstructure:"queues" json:"queues,omitempty" yaml:"queues,omitempty"`
+	UploadChunkSize   int            `mapstructure:"upload_chunk_size" json:"upload_chunk_size,omitempty" yaml:"upload_chunk_size,omitempty"`
+	// Transfer of artefacts and namespaces: files (a request per file)
+	// or tar (a tar stream per tree, with transfer_compression: none,
+	// gz, zstd, xz, bz2).
+	TransferMode        string   `mapstructure:"transfer_mode" json:"transfer_mode,omitempty" yaml:"transfer_mode,omitempty"`
+	TransferCompression string   `mapstructure:"transfer_compression" json:"transfer_compression,omitempty" yaml:"transfer_compression,omitempty"`
+	SupportedExecutors  []string `mapstructure:"executor" json:"executor,omitempty" yaml:"executor,omitempty"`
+	ForceAgentId        string   `mapstructure:"force_agent_id" json:"force_agent_id,omitempty" yaml:"force_agent_id,omitempty"`
 
 	// List of command to execute before execute a task
 	PreTaskHookExec []string `mapstructure:"pre_task_hook_exec" json:"pre_task_hook_exec,omitempty" yaml:"pre_task_hook_exec,omitempty"`
@@ -158,6 +239,23 @@ type AgentConfig struct {
 	LxdEphemeralContainers bool              `mapstructure:"lxd_ephemeral_containers" json:"lxd_ephemeral_containers,omitempty" yaml:"lxd_ephemeral_containers,omitempty"`
 	LxdCacheRegistry       map[string]string `mapstructure:"lxd_cache_registry" json:"lxd_cache_registry,omitempty" yaml:"lxd_cache_registry,omitempty"`
 
+	// ssh executor (ssh-compose library): the tasks are executed on the
+	// remotes defined in <ssh_config_dir>/config.yml (ssh-compose format,
+	// optionally encrypted with ssh_config_key). The remote of the task
+	// is defined by the task field remote (default: ssh_default_remote or
+	// the default-remote of the config). The files of the task are copied
+	// under ssh_build_path/<task id> (or the option mottainai_remote_tpath
+	// of the remote) and removed at the end of the task.
+	SshConfigDir     string `mapstructure:"ssh_config_dir" json:"ssh_config_dir,omitempty" yaml:"ssh_config_dir,omitempty"`
+	SshConfigKey     string `mapstructure:"ssh_config_key" json:"ssh_config_key,omitempty" yaml:"ssh_config_key,omitempty"`
+	SshDefaultRemote string `mapstructure:"ssh_default_remote" json:"ssh_default_remote,omitempty" yaml:"ssh_default_remote,omitempty"`
+	SshBuildPath     string `mapstructure:"ssh_build_path" json:"ssh_build_path,omitempty" yaml:"ssh_build_path,omitempty"`
+	// Shell used on the remote to read the task script from stdin.
+	SshShell string `mapstructure:"ssh_shell" json:"ssh_shell,omitempty" yaml:"ssh_shell,omitempty"`
+	// Keep the task directory on the remote (debug). The secret files
+	// are always removed.
+	SshKeepWorkdir bool `mapstructure:"ssh_keep_workdir" json:"ssh_keep_workdir,omitempty" yaml:"ssh_keep_workdir,omitempty"`
+
 	CacheRegistryCredentials map[string]string `mapstructure:"cache_registry" json:"cache_registry,omitempty" yaml:"cache_registry,omitempty"`
 
 	HealthCheckExec      []string `mapstructure:"health_check_exec" json:"health_check_exec,omitempty" yaml:"health_check_exec,omitempty"`
@@ -176,11 +274,19 @@ type GeneralConfig struct {
 type Config struct {
 	Viper *v.Viper `json:"-" yaml:"-"`
 
+	// ConfigNotFound is true when the configuration file wasn't found:
+	// the configuration contains only the defaults and the environment.
+	ConfigNotFound bool `mapstructure:"-" json:"-" yaml:"-"`
+
 	General  GeneralConfig  `mapstructure:"general" json:"general,omitempty" yaml:"general,omitempty"`
 	Web      WebConfig      `mapstructure:"web" json:"web,omitempty" yaml:"web,omitempty"`
 	Storage  StorageConfig  `mapstructure:"storage" json:"storage,omitempty" yaml:"storage,omitempty"`
 	Database DatabaseConfig `mapstructure:"db" json:"db,omitempty" yaml:"db,omitempty"`
 	Agent    AgentConfig    `mapstructure:"agent" json:"agent,omitempty" yaml:"agent,omitempty"`
+	Stats    StatsConfig    `mapstructure:"stats" json:"stats,omitempty" yaml:"stats,omitempty"`
+	Audit    AuditConfig    `mapstructure:"audit" json:"audit,omitempty" yaml:"audit,omitempty"`
+	Swagger  SwaggerConfig  `mapstructure:"swagger" json:"swagger,omitempty" yaml:"swagger,omitempty"`
+	Auth     AuthConfig     `mapstructure:"auth" json:"auth,omitempty" yaml:"auth,omitempty"`
 }
 
 func (c *Config) GetWeb() *WebConfig {
@@ -189,6 +295,10 @@ func (c *Config) GetWeb() *WebConfig {
 
 func (c *Config) GetStorage() *StorageConfig {
 	return &c.Storage
+}
+
+func (c *StorageConfig) GetS3() *S3Config {
+	return &c.S3
 }
 
 func (c *Config) GetDatabase() *DatabaseConfig {
@@ -218,58 +328,86 @@ func NewConfig(viper *v.Viper) *Config {
 
 func GenDefault(viper *v.Viper) {
 
+	genSectionsDefault(viper)
+
 	viper.SetDefault("web.protocol", "http")
 	viper.SetDefault("web.url", "/")
 	viper.SetDefault("web.listenaddress", "127.0.0.1")
 	viper.SetDefault("web.port", "9090")
 	viper.SetDefault("web.application_name", "Mottainai")
 	viper.SetDefault("web.application_url", "http://127.0.0.1:9090")
-	viper.SetDefault("web.template_path", "./")
 	viper.SetDefault("web.root_path", "./")
 	viper.SetDefault("web.access_control_allow_origin", "*")
 	viper.SetDefault("web.embed_webhookserver", true)
+	viper.SetDefault("web.instance_id_file", DefaultInstanceIDFile)
 	viper.SetDefault("web.access_token", "")
-	viper.SetDefault("web.github_token", "")
-	viper.SetDefault("web.github_secret", "")
 	viper.SetDefault("web.github_token_user", "")
+	viper.SetDefault("web.github_oauth_client_id", "")
+	viper.SetDefault("web.github_oauth_client_secret", "")
+	viper.SetDefault("web.github_oauth_callback", "")
+	viper.SetDefault("web.github_oauth_url", "")
+	viper.SetDefault("web.github_oauth_api_url", "")
 	viper.SetDefault("web.webhook_token", "")
+	viper.SetDefault("web.gitlab_url", "https://gitlab.com")
+	viper.SetDefault("web.gitlab_token", "")
+	viper.SetDefault("web.gitea_url", "")
+	viper.SetDefault("web.gitea_token", "")
+	viper.SetDefault("web.forgejo_url", "")
+	viper.SetDefault("web.forgejo_token", "")
+	viper.SetDefault("web.webhook_status_context", "mottainai")
 	viper.SetDefault("web.lock_path", "/srv/mottainai/lock")
 	viper.SetDefault("web.upload_tmpdir", "/var/tmp")
 	viper.SetDefault("web.task_deadline", 21600) // 6h
 	viper.SetDefault("web.node_deadline", 21600)
 	viper.SetDefault("web.healthcheck_interval", 800)
-	viper.SetDefault("web.session_provider", "")
-	viper.SetDefault("web.session_provider_config", "")
+	viper.SetDefault("web.session_key", "")
+	viper.SetDefault("web.session_max_age", 60*60*24*14)
+	viper.SetDefault("web.session_same_site", "lax")
+	viper.SetDefault("web.token_default_ttl", "")
+	viper.SetDefault("web.token_max_ttl", "")
 	viper.SetDefault("web.max_page_size", 300)
 
 	viper.SetDefault("storage.type", "dir")
 	viper.SetDefault("storage.artefact_path", "./artefact")
 	viper.SetDefault("storage.namespace_path", "./namespace")
 	viper.SetDefault("storage.storage_path", "./storage")
+	viper.SetDefault("storage.namespace_cache_ttl", 0)
+	viper.SetDefault("storage.s3.endpoint", "")
+	viper.SetDefault("storage.s3.region", "")
+	viper.SetDefault("storage.s3.bucket", "mottainai")
+	viper.SetDefault("storage.s3.access_key", "")
+	viper.SetDefault("storage.s3.secret_key", "")
+	viper.SetDefault("storage.s3.prefix", "")
+	viper.SetDefault("storage.s3.use_ssl", true)
+	viper.SetDefault("storage.s3.path_style", false)
+	viper.SetDefault("storage.s3.create_bucket", false)
+	viper.SetDefault("storage.s3.bucket_per_org", false)
+	viper.SetDefault("storage.s3.bucket_prefix", "mottainai-")
+	viper.SetDefault("storage.s3.presigned_ttl_sec", 0)
 
-	viper.SetDefault("db.engine", "tiedot")
-	viper.SetDefault("db.db_path", "./.DB")
+	viper.SetDefault("db.engine", "mongodb")
 	viper.SetDefault("db.db_endpoints", []string{})
 	viper.SetDefault("db.db_user", "")
 	viper.SetDefault("db.db_name", "")
 	viper.SetDefault("db.db_password", "")
 	viper.SetDefault("db.db_certpath", "")
 	viper.SetDefault("db.db_keypath", "")
-
-	// Tiedot default options
-	viper.SetDefault("db.tiedot_doc_maxroom", 2*1048576)
-	//	viper.SetDefault("db.tiedot_colfile_growth", 32*1048576)
-	viper.SetDefault("db.tiedot_colfile_growth", 0.5*1048576)
-	viper.SetDefault("db.tiedot_per_bucket", 1)
-	viper.SetDefault("db.tiedot_htfilegrowth", 0.5*1048576)
-	//viper.SetDefault("db.tiedot_htfilegrowth", 32*1048576)
-	viper.SetDefault("db.tiedot_hashbits", 16)
+	viper.SetDefault("db.mongo_uri", "mongodb://127.0.0.1:27017")
+	viper.SetDefault("db.mongo_timeout_sec", 10)
+	viper.SetDefault("db.mongo_max_pool_size", 0)
+	viper.SetDefault("db.mongo_tls_ca", "")
 
 	viper.SetDefault("agent.secret_key", "vvH5oXJCTwHNGcMe2EJWDUKg9yY6qx")
 	viper.SetDefault("agent.build_path", "/srv/mottainai/build")
 	viper.SetDefault("agent.concurrency", 1)
-	viper.SetDefault("agent.agent_key", "")
-	viper.SetDefault("agent.api_key", "")
+	// The defaults are needed to permit the lookup of the env variables
+	// (MOTTAINAI_AGENT__TOKEN, MOTTAINAI_AGENT__TOKEN_FILE).
+	viper.SetDefault("agent.token", "")
+	viper.SetDefault("agent.token_file", "")
+	viper.SetDefault("agent.node_id_file", "")
+	viper.SetDefault("agent.force_agent_id", "")
+	viper.SetDefault("agent.transfer_mode", "files")
+	viper.SetDefault("agent.transfer_compression", "zstd")
 	viper.SetDefault("agent.private_queue", 1)
 	viper.SetDefault("agent.standalone", false)
 	viper.SetDefault("agent.upload_speed_limit", 0)
@@ -299,6 +437,12 @@ func GenDefault(viper *v.Viper) {
 	viper.SetDefault("agent.lxd_profiles", []string{})
 	viper.SetDefault("agent.lxd_excluded_remotes", []string{})
 	viper.SetDefault("agent.lxd_cache_registry", map[string]int{})
+	viper.SetDefault("agent.ssh_config_dir", "/srv/mottainai/ssh-compose/")
+	viper.SetDefault("agent.ssh_config_key", "")
+	viper.SetDefault("agent.ssh_default_remote", "")
+	viper.SetDefault("agent.ssh_build_path", "/var/tmp/mottainai")
+	viper.SetDefault("agent.ssh_shell", "/bin/sh")
+	viper.SetDefault("agent.ssh_keep_workdir", false)
 
 	viper.SetDefault("agent.health_check_clean_path", []string{})
 	viper.SetDefault("agent.health_check_exec", []string{})
@@ -314,20 +458,55 @@ func GenDefault(viper *v.Viper) {
 	viper.SetDefault("general.loglevel", "info")
 }
 
-func (c *Config) Unmarshal() error {
-	var err error
+// IsConfigNotFound returns true for the errors of viper when the
+// configuration file doesn't exist.
+func IsConfigNotFound(err error) bool {
+	var nf v.ConfigFileNotFoundError
+	return errors.As(err, &nf) || errors.Is(err, fs.ErrNotExist)
+}
 
-	if c.Viper.InConfig("etcd-config") &&
-		c.Viper.GetBool("etcd-config") {
-		err = c.Viper.ReadRemoteConfig()
-	} else {
-		err = c.Viper.ReadInConfig()
-		// TODO: add loglevel warning related to no config file processed
+// ReadConfig reads the configuration file (or the remote configuration)
+// of the viper instance. A missing file isn't an error (notFound is true):
+// the configuration uses the defaults and the environment. An invalid
+// file is an error.
+func ReadConfig(vp *v.Viper) (notFound bool, err error) {
+	if vp.InConfig("etcd-config") && vp.GetBool("etcd-config") {
+		return false, vp.ReadRemoteConfig()
 	}
+	if err := vp.ReadInConfig(); err != nil {
+		if IsConfigNotFound(err) {
+			return true, nil
+		}
+		file := vp.ConfigFileUsed()
+		if file == "" {
+			return false, fmt.Errorf("invalid configuration: %w", err)
+		}
+		return false, fmt.Errorf("invalid configuration file %s: %w", file, err)
+	}
+	return false, nil
+}
 
-	err = c.Viper.Unmarshal(&c)
+// Unmarshal reads the configuration file and the environment. A missing
+// configuration file isn't an error (see ConfigNotFound); an invalid file
+// is an error.
+func (c *Config) Unmarshal() error {
+	notFound, err := ReadConfig(c.Viper)
+	if err != nil {
+		return err
+	}
+	c.ConfigNotFound = notFound
+	return c.Viper.Unmarshal(&c)
+}
 
-	return err
+// WarnIfConfigNotFound prints a warning on stderr when the configuration
+// file wasn't found.
+func (c *Config) WarnIfConfigNotFound(name string) {
+	if c.ConfigNotFound {
+		file := c.Viper.GetString("config")
+		fmt.Fprintf(os.Stderr,
+			"WARNING: configuration file %s not found: %s uses the defaults and the environment variables\n",
+			file, name)
+	}
 }
 
 func (c *WebConfig) GetProtocol() string {
@@ -413,8 +592,17 @@ func (c *WebConfig) GroupAppPath() string {
 }
 
 func (c *WebConfig) String() string {
-	data, _ := yaml.Marshal(c)
+	w := *c
+	w.redact()
+	data, _ := yaml.Marshal(&w)
 	return string(data)
+}
+
+// redact replaces the session key of the (copied) web config.
+func (c *WebConfig) redact() {
+	if c.SessionKey != "" {
+		c.SessionKey = redactedSecret
+	}
 }
 
 func (c *GeneralConfig) String() string {
@@ -422,16 +610,59 @@ func (c *GeneralConfig) String() string {
 	return string(data)
 }
 
+// redactedSecret is printed in place of the credentials.
+const redactedSecret = "<redacted>"
+
+// redact replaces the credentials of the (copied) agent config.
+func (a *AgentConfig) redact() {
+	if a.Token != "" {
+		a.Token = redactedSecret
+	}
+	if a.SshConfigKey != "" {
+		a.SshConfigKey = redactedSecret
+	}
+}
+
 func (c *AgentConfig) String() string {
-	data, _ := yaml.Marshal(c)
+	a := *c
+	a.redact()
+	data, _ := yaml.Marshal(&a)
 	return string(data)
 }
 
+// String returns the configuration in YAML format without the agent
+// credentials (use Yaml() for the full configuration).
 func (c *Config) String() string {
-	data, _ := c.Yaml()
+	cp := *c
+	cp.Agent.redact()
+	cp.Web.redact()
+	cp.Auth = cp.Auth.redacted()
+	data, _ := yaml.Marshal(&cp)
 	return string(data)
 }
 
 func (c *Config) Yaml() ([]byte, error) {
 	return yaml.Marshal(c)
+}
+
+// QuotaConfig enables the quotas of the directories of organizations
+// and namespaces (storage.quota).
+type QuotaConfig struct {
+	Enable bool `mapstructure:"enable" json:"enable" yaml:"enable"`
+	// zfs, btrfs, xfs (dir backend) or app (accounting of the
+	// application, also for s3).
+	Provider string `mapstructure:"provider" json:"provider,omitempty" yaml:"provider,omitempty"`
+	// Default limits (e.g. 50G; empty: no default quota).
+	DefaultOrg       string `mapstructure:"default_org" json:"default_org,omitempty" yaml:"default_org,omitempty"`
+	DefaultNamespace string `mapstructure:"default_namespace" json:"default_namespace,omitempty" yaml:"default_namespace,omitempty"`
+	// Areas of the quotas of the organizations: namespaces, storages,
+	// artefacts (default namespaces and storages).
+	OrgAreas []string `mapstructure:"org_areas" json:"org_areas,omitempty" yaml:"org_areas,omitempty"`
+	// Interval (seconds) of the full recalculation of the usage of the
+	// app provider (default 600).
+	RescanSec int `mapstructure:"rescan_sec" json:"rescan_sec,omitempty" yaml:"rescan_sec,omitempty"`
+	// zfs: root dataset of every area, mounted on the path of the area.
+	ZFSDatasets map[string]string `mapstructure:"zfs_datasets" json:"zfs_datasets,omitempty" yaml:"zfs_datasets,omitempty"`
+	// xfs: mountpoint of the filesystem of every area (default findmnt).
+	XFSMountpoints map[string]string `mapstructure:"xfs_mountpoints" json:"xfs_mountpoints,omitempty" yaml:"xfs_mountpoints,omitempty"`
 }

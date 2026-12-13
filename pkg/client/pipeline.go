@@ -1,28 +1,17 @@
 /*
-
-Copyright (C) 2019  Ettore Di Giacinto <mudler@gentoo.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package client
 
 import (
+	"encoding/json"
+	"reflect"
+
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
 	event "github.com/MottainaiCI/mottainai-server/pkg/event"
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
 )
 
 func (f *Fetcher) PipelineDelete(id string) (event.APIResponse, error) {
@@ -38,6 +27,20 @@ func (f *Fetcher) PipelineDelete(id string) (event.APIResponse, error) {
 }
 
 func (f *Fetcher) PipelineCreate(taskdata map[string]interface{}) (event.APIResponse, error) {
+	// The DAG is sent as JSON (the forms don't support the maps).
+	if dag, ok := taskdata["dag"]; ok {
+		if _, isString := dag.(string); !isString {
+			if dag == nil || reflect.ValueOf(dag).Len() == 0 {
+				delete(taskdata, "dag")
+			} else {
+				data, err := json.Marshal(dag)
+				if err != nil {
+					return event.APIResponse{}, err
+				}
+				taskdata["dag"] = string(data)
+			}
+		}
+	}
 	req := &schema.Request{
 		Route:   v1.Schema.GetTaskRoute("create_pipeline"),
 		Options: taskdata,

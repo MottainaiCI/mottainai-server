@@ -1,186 +1,238 @@
 /*
-
-Copyright (C) 2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
+// Package namespace defines the namespaces: trees of files published
+// by the tasks (with tag/append/sync) and served under
+// <prefix>/namespace/<path> (and <prefix>/direct/<alias> when the
+// namespace has a global alias).
+//
+// A namespace always belongs to a project of an organization and it
+// has a scope:
+//
+//   - project: created by the managers of the organization (or the
+//     administrators of the project); path <org>/<project>/ns/<name>.
+//   - user: created by an user for itself; path
+//     <org>/<project>/users/<user>/<name>.
+//
+// A namespace is private (access granted by the ACL entries and by the
+// roles of organization/project) or public (read access for everyone,
+// anonymous users included).
 package namespace
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
 
-	"github.com/MottainaiCI/mottainai-server/pkg/utils"
-	cp "github.com/otiai10/copy"
+	acl "github.com/MottainaiCI/mottainai-server/pkg/acl"
+	layout "github.com/MottainaiCI/mottainai-server/pkg/layout"
 )
 
+const (
+	ScopeProject = "project"
+	ScopeUser    = "user"
+
+	VisibilityPrivate = "private"
+	VisibilityPublic  = "public"
+)
+
+// CacheRule overrides the TTL for the files matching a regex.
+type CacheRule struct {
+	// Regex matched against the path of the file inside the namespace
+	// (with a leading '/').
+	Pattern string `json:"pattern"`
+	// TTL in seconds: 0 means "no-cache" (always revalidate with the
+	// ETag).
+	TTL int `json:"ttl"`
+}
+
+// CacheOptions defines the Cache-Control header returned with the
+// files of the namespace (the ETag is always returned).
+type CacheOptions struct {
+	// TTL (seconds) of the files. -1 (or unset) means the default of
+	// the server (storage.namespace_cache_ttl); 0 means "no-cache".
+	TTL *int `json:"ttl,omitempty"`
+	// The files are immutable (Cache-Control: immutable).
+	Immutable bool `json:"immutable,omitempty"`
+	// The files could be cached only by the browsers (private) and not
+	// by the shared caches/CDN. The private namespaces are always
+	// private.
+	Private bool `json:"private,omitempty"`
+	// Rules evaluated in order before the TTL.
+	Rules []CacheRule `json:"rules,omitempty"`
+}
+
+// Validate checks the regexes and the TTLs.
+func (c *CacheOptions) Validate() error {
+	if c.TTL != nil && *c.TTL < -1 {
+		return fmt.Errorf("invalid ttl %d", *c.TTL)
+	}
+	for _, r := range c.Rules {
+		if _, err := regexp.Compile(r.Pattern); err != nil {
+			return fmt.Errorf("invalid cache rule %q: %w", r.Pattern, err)
+		}
+		if r.TTL < 0 {
+			return fmt.Errorf("invalid ttl %d of the cache rule %q", r.TTL, r.Pattern)
+		}
+	}
+	return nil
+}
+
+// CacheControl returns the value of the Cache-Control header of a
+// file. defaultTTL is the TTL of the server.
+func (n *Namespace) CacheControl(file string, defaultTTL int) string {
+	ttl := defaultTTL
+	if n.Cache.TTL != nil && *n.Cache.TTL >= 0 {
+		ttl = *n.Cache.TTL
+	}
+	for _, r := range n.Cache.Rules {
+		if re, err := regexp.Compile(r.Pattern); err == nil && re.MatchString(file) {
+			ttl = r.TTL
+			break
+		}
+	}
+	scope := "public"
+	if n.Cache.Private || !n.IsPublic() {
+		scope = "private"
+	}
+	if ttl <= 0 {
+		return scope + ", no-cache"
+	}
+	ans := fmt.Sprintf("%s, max-age=%d", scope, ttl)
+	if n.Cache.Immutable {
+		ans += ", immutable"
+	}
+	return ans
+}
+
+// Operation is the last change of the content of the namespace.
+type Operation struct {
+	// tag, append, sync, clone, upload, remove
+	Type string `json:"type"`
+	// Task or namespace source of the operation
+	Source string `json:"source,omitempty"`
+	User   string `json:"user,omitempty"`
+	Time   string `json:"time"`
+}
+
 type Namespace struct {
-	ID         string `json:"ID"`
-	Name       string `json:"name" form:"name""`
-	Path       string `json:"path" form:"path"`
-	Visibility string `json:"visbility" form:"visbility"`
-	Owner      string `json:"owner_id" form:"owner_id"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Scope of the namespace: project or user.
+	Scope string `json:"scope"`
+
+	OrgID     string `json:"organization_id"`
+	ProjectID string `json:"project_id"`
+	// Owner of the namespace: the user for the user namespaces, the
+	// creator for the project namespaces.
+	Owner string `json:"owner_id"`
+
+	// Names used to build the path and the reference (they are
+	// immutable).
+	OrgName     string `json:"organization"`
+	ProjectName string `json:"project"`
+	OwnerName   string `json:"owner,omitempty"`
+
+	// Key of the namespace inside the area of the namespaces.
+	Path string `json:"path"`
+
+	Description string `json:"description,omitempty"`
+	Visibility  string `json:"visibility"`
+	// ACL entries (users and projects of the same organization).
+	ACL []acl.Entry `json:"acl"`
+
+	Cache CacheOptions `json:"cache"`
+
+	LastOperation *Operation `json:"last_operation,omitempty"`
+	CreatedTime   string     `json:"created_time,omitempty"`
+	UpdatedTime   string     `json:"updated_time,omitempty"`
 }
 
-func (u *Namespace) IsPublic() bool {
-	if u.Visibility == "public" {
-		return true
+// DocID returns the id of the namespace: it's derived from the ids of
+// organization, project and owner, so the uniqueness is guaranteed by
+// the database.
+func DocID(orgID, projectID, scope, ownerID, name string) string {
+	if scope == ScopeProject {
+		ownerID = ""
 	}
-	return false
+	h := sha256.Sum256([]byte(strings.Join([]string{orgID, projectID, scope, ownerID, name}, "\x00")))
+	return hex.EncodeToString(h[:16])
 }
 
-func (u *Namespace) IsPrivate() bool {
-	if u.Visibility == "private" {
-		return true
+// New creates a namespace. For the project namespaces the owner is the
+// creator.
+func New(name, scope, orgID, orgName, projectID, projectName, ownerID, ownerName string) (*Namespace, error) {
+	if err := layout.ValidateName("namespace", name); err != nil {
+		return nil, err
 	}
-	return false
-}
-
-func (u *Namespace) IsOrganization() bool {
-	if u.Visibility == "organization" {
-		return true
+	n := &Namespace{
+		Name:        name,
+		Scope:       scope,
+		OrgID:       orgID,
+		OrgName:     orgName,
+		ProjectID:   projectID,
+		ProjectName: projectName,
+		Owner:       ownerID,
+		Visibility:  VisibilityPrivate,
+		ACL:         []acl.Entry{},
+		CreatedTime: time.Now().UTC().Format(time.RFC3339),
 	}
-	return false
-}
-
-func (u *Namespace) IsGroupVisibile() bool {
-	if u.Visibility == "group" {
-		return true
+	switch scope {
+	case ScopeProject:
+		n.Path = layout.ProjectNamespace(orgName, projectName, name)
+	case ScopeUser:
+		if ownerName == "" {
+			return nil, fmt.Errorf("missing owner of the namespace")
+		}
+		n.OwnerName = ownerName
+		n.Path = layout.UserNamespace(orgName, projectName, ownerName, name)
+	default:
+		return nil, fmt.Errorf("invalid scope %q (project, user)", scope)
 	}
-	return false
+	n.ID = DocID(orgID, projectID, scope, ownerID, name)
+	n.UpdatedTime = n.CreatedTime
+	return n, nil
 }
 
-func (u *Namespace) IsInternal() bool {
-	if u.Visibility == "internal" {
-		return true
+func (n *Namespace) IsPublic() bool { return n.Visibility == VisibilityPublic }
+
+// Ref returns the reference of the namespace:
+// <org>/<project>/<name> or <org>/<project>/~<user>/<name>.
+func (n *Namespace) Ref() string {
+	if n.Scope == ScopeUser {
+		return fmt.Sprintf("%s/%s/~%s/%s", n.OrgName, n.ProjectName, n.OwnerName, n.Name)
 	}
-	return false
-}
-func (u *Namespace) MakePublic() {
-	u.Visibility = "public"
+	return fmt.Sprintf("%s/%s/%s", n.OrgName, n.ProjectName, n.Name)
 }
 
-func (u *Namespace) MakeInternal() {
-	u.Visibility = "internal"
-}
-
-func (u *Namespace) MakeGroupVisible() {
-	u.Visibility = "group"
-}
-
-func (u *Namespace) MakeOrganizationVisible() {
-	u.Visibility = "organization"
-}
-
-func (u *Namespace) MakePrivate() {
-	u.Visibility = "private"
-}
-
-func NewFromJson(data []byte) Namespace {
-	var t Namespace
-	json.Unmarshal(data, &t)
-	return t
-}
-
-func NewFromMap(t map[string]interface{}) Namespace {
-
-	var (
-		name       string
-		path       string
-		visibility string
-		id         string
-		owner      string
-	)
-	if str, ok := t["owner_id"].(string); ok {
-		owner = str
+func (n *Namespace) Validate() error {
+	if err := layout.ValidateName("namespace", n.Name); err != nil {
+		return err
 	}
-	if str, ok := t["name"].(string); ok {
-		name = str
+	switch n.Visibility {
+	case VisibilityPrivate, VisibilityPublic:
+	default:
+		return fmt.Errorf("invalid visibility %q (private, public)", n.Visibility)
 	}
-	if str, ok := t["path"].(string); ok {
-		path = str
+	for _, e := range n.ACL {
+		if err := e.Validate(); err != nil {
+			return err
+		}
 	}
-	if str, ok := t["visibility"].(string); ok {
-		visibility = str
-	}
-	if str, ok := t["id"].(string); ok {
-		id = str
-	}
-	Namespace := Namespace{
-		Name:       name,
-		Path:       path,
-		Visibility: visibility,
-		Owner:      owner,
-		ID:         id,
-	}
-	return Namespace
-}
-func (n *Namespace) Exists(namespacePath string) bool {
-
-	fi, err := os.Stat(filepath.Join(namespacePath, n.Name))
-	if err != nil {
-		panic(err)
-	}
-	if fi.Mode().IsDir() {
-		return true
-	}
-	return false
+	return n.Cache.Validate()
 }
 
-func (n *Namespace) Wipe(namespacePath string) {
-	os.RemoveAll(filepath.Join(namespacePath, n.Name))
-	os.MkdirAll(filepath.Join(namespacePath, n.Name), os.ModePerm)
-}
-
-func (n *Namespace) Tag(
-	from string,
-	namespacePath string,
-	artefactPath string) error {
-
-	n.Wipe(namespacePath)
-
-	taskArtefact := filepath.Join(artefactPath, from)
-	namespace := filepath.Join(namespacePath, n.Name)
-	return utils.DeepCopy(taskArtefact, namespace)
-}
-
-func (n *Namespace) Append(from string,
-	namespacePath string,
-	artefactPath string) error {
-
-	taskArtefact := filepath.Join(artefactPath, from)
-	namespace := filepath.Join(namespacePath, n.Name)
-
-	return utils.DeepCopy(taskArtefact, namespace)
-}
-
-func (n *Namespace) Clone(old Namespace, namespacePath string) error {
-
-	n.Wipe(namespacePath)
-
-	oldNamespace := filepath.Join(namespacePath, old.Path)
-	newNamespace := filepath.Join(namespacePath, n.Name)
-
-	return cp.Copy(oldNamespace, newNamespace, cp.Options{
-		Sync:          true,
-		PreserveTimes: true,
-		PreserveOwner: true,
-	})
+// Normalize fills the empty fields of the documents.
+func (n *Namespace) Normalize() {
+	if n.ACL == nil {
+		n.ACL = []acl.Entry{}
+	}
+	if n.Visibility == "" {
+		n.Visibility = VisibilityPrivate
+	}
 }

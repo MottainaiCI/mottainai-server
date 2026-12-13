@@ -1,107 +1,93 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package context
 
 import (
-	"net/url"
-
-	"github.com/go-macaron/csrf"
-	macaron "gopkg.in/macaron.v1"
-
-	auth "github.com/MottainaiCI/mottainai-server/pkg/auth"
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
+
+	echo "github.com/labstack/echo/v5"
 )
 
 type ToggleOptions struct {
-	SignInRequired  bool
+	SignInRequired bool
+	// SignOutRequired rejects the signed in users (login/registration).
 	SignOutRequired bool
 	AdminRequired   bool
+	// ManagerRequired: users with the manager profile or superadmins.
 	ManagerRequired bool
-	DisableCSRF     bool
-	// TODO: BaseURL could be removed and handled inside WebConfig
+	// AgentAllowed permits the access to the agents authenticated with an
+	// agent token. Without it the agents are rejected.
+	AgentAllowed bool
+	// Deprecated: the configuration is read from the Context.
 	BaseURL string
-	Config  *setting.Config
+	// Deprecated: the configuration is read from the Context.
+	Config *setting.Config
 }
 
-func Toggle(options *ToggleOptions) macaron.Handler {
-	return func(c *Context) {
-
-		// Redirect to dashboard if user tries to visit any non-login page.
-		if options.SignOutRequired && c.IsLogged && !options.Config.GetWeb().CompareURI(c.Req.RequestURI, "/") {
-			c.Redirect(options.Config.GetWeb().BuildURI("/"))
-			return
-		}
-
-		if !options.SignOutRequired && !options.DisableCSRF && c.Req.Method == "POST" &&
-			!auth.IsAPIPath(c.Req.URL.Path, options.Config.GetWeb()) {
-			csrf.Validate(c.Context, c.csrf)
-			if c.Written() {
-				return
+// Toggle returns the middleware that checks the authentication and the
+// profile of the caller.
+func Toggle(options *ToggleOptions) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(ec *echo.Context) error {
+			c := FromEcho(ec)
+			if !toggleCheck(c, options) {
+				return nil
 			}
-		}
-		if options.SignInRequired {
-			if !c.IsLogged {
-				// Restrict API calls with error message.
-				if auth.IsAPIPath(c.Req.URL.Path, options.Config.GetWeb()) {
-					c.APIActionFailed("", "",
-						"Only signed in user is allowed to call APIs.",
-						"", 403)
-					return
-				}
-
-				c.SetCookie("redirect_to", url.QueryEscape(c.Req.RequestURI),
-					0, options.Config.GetWeb().BuildURI("/"))
-				c.Redirect(options.Config.GetWeb().BuildURI("/user/login"))
-				return
-			}
-		}
-
-		// Redirect to log in page if auto-signin info is provided and has not signed in.
-		if !options.SignOutRequired && !c.IsLogged &&
-			!auth.IsAPIPath(c.Req.URL.Path, options.Config.GetWeb()) &&
-			len(c.GetCookie("u_name")) > 0 {
-			c.SetCookie("redirect_to", url.QueryEscape(c.Req.RequestURI),
-				0, options.Config.GetWeb().BuildURI("/"))
-			c.Redirect(options.Config.GetWeb().BuildURI("/user/login"))
-			return
-		}
-
-		if options.ManagerRequired {
-			if !c.User.IsManager() && !c.User.IsAdmin() {
-
-				c.NoPermission()
-				return
-			}
-			c.Data["PageIsManager"] = true
-		}
-
-		if options.AdminRequired {
-			if !c.User.IsAdmin() {
-
-				c.NoPermission()
-				return
-			}
-			c.Data["PageIsAdmin"] = true
+			return next(ec)
 		}
 	}
+}
+
+// toggleCheck returns false when the response was written.
+func toggleCheck(c *Context, options *ToggleOptions) bool {
+	if c.IsAgent() {
+		if !options.AgentAllowed {
+			c.APIActionFailed("", "", "Agents are not allowed to call this API.", "", 403)
+			return false
+		}
+		return true
+	}
+	if agentScheme(c.Request().Header.Get("Authorization")) {
+		// Invalid, expired or revoked agent token.
+		c.APIActionFailed("", "", "Invalid agent token.", "", 401)
+		return false
+	}
+
+	if options.SignOutRequired && c.IsLogged {
+		c.APIActionFailed("", "", "Already signed in.", "", 400)
+		return false
+	}
+
+	if options.SignInRequired && !c.IsLogged && c.InvalidToken {
+		c.APIActionFailed("", "", "Invalid or expired API token.", "", 401)
+		return false
+	}
+
+	if options.SignInRequired && !c.IsLogged {
+		c.APIActionFailed("", "", "Only signed in user is allowed to call APIs.", "", 403)
+		return false
+	}
+
+	if options.ManagerRequired {
+		if c.User == nil || (!c.User.IsManager() && !c.User.IsAdmin()) {
+			c.NoPermission()
+			return false
+		}
+	}
+
+	if options.AdminRequired {
+		if c.User == nil || !c.User.IsAdmin() {
+			c.NoPermission()
+			return false
+		}
+	}
+	return true
+}
+
+func agentScheme(h string) bool {
+	_, ok := agentCredentials(h)
+	return ok
 }

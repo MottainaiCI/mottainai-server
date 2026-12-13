@@ -1,23 +1,6 @@
 /*
-Copyright (C) 2017-2020  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package agenttasks
@@ -37,12 +20,10 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/MottainaiCI/mottainai-server/pkg/client"
-	"github.com/MottainaiCI/mottainai-server/pkg/secret"
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
+	storagecrypt "github.com/MottainaiCI/mottainai-server/pkg/storagecrypt"
 	tasks "github.com/MottainaiCI/mottainai-server/pkg/tasks"
 	"github.com/MottainaiCI/mottainai-server/pkg/utils"
-	"github.com/MottainaiCI/mottainai-server/routes/schema"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -108,7 +89,34 @@ func (d *TaskExecutor) DownloadArtefacts(artefactdir, storagedir string) error {
 		return err
 	}
 
-	if len(task_info.RootTask) > 0 {
+	// With tarstream_input_spec the input of the task (namespaces and
+	// artefacts of the root tasks) is a tar stream filtered and renamed
+	// by the server.
+	if spec := task_info.TarStreamInputSpec; spec != nil {
+		download := func(id, kind string) error {
+			target := artefactdir
+			if !task_info.IsNamespaceMerged() {
+				target = path.Join(artefactdir, id)
+			}
+			return fetcher.DownloadArtefactsWithSpec(id, target, kind, task_info.NamespaceFilters, spec)
+		}
+		for _, f := range strings.Split(task_info.RootTask, ",") {
+			if f = strings.TrimSpace(f); f != "" {
+				if err := download(f, "artefact"); err != nil {
+					d.Report("Error on download artefacts from task " + f)
+					return err
+				}
+			}
+		}
+		for _, f := range strings.Split(task_info.Namespace, ",") {
+			if f = strings.TrimSpace(f); f != "" {
+				if err := download(f, "namespace"); err != nil {
+					d.Report("Error on download namespace " + f)
+					return err
+				}
+			}
+		}
+	} else if len(task_info.RootTask) > 0 {
 		for _, f := range strings.Split(task_info.RootTask, ",") {
 			if len(f) > 0 {
 				if task_info.IsNamespaceMerged() {
@@ -127,7 +135,7 @@ func (d *TaskExecutor) DownloadArtefacts(artefactdir, storagedir string) error {
 		}
 	}
 
-	if len(task_info.Namespace) > 0 {
+	if len(task_info.Namespace) > 0 && task_info.TarStreamInputSpec == nil {
 		for _, f := range strings.Split(task_info.Namespace, ",") {
 			if len(f) > 0 {
 				if task_info.IsNamespaceMerged() {
@@ -147,9 +155,14 @@ func (d *TaskExecutor) DownloadArtefacts(artefactdir, storagedir string) error {
 	}
 
 	if len(task_info.Storage) > 0 {
+		target, err := d.prepareStorageEncryption(storagedir)
+		if err != nil {
+			d.Report("Error on setup storage encryption: " + err.Error())
+			return err
+		}
 		for _, f := range strings.Split(task_info.Storage, ",") {
 			if len(f) > 0 {
-				err = fetcher.DownloadArtefactsFromStorage(f, storagedir)
+				err = fetcher.DownloadArtefactsFromStorage(f, target)
 				if err != nil {
 					d.Report("Error on download data from storage " + f)
 					return err
@@ -158,6 +171,63 @@ func (d *TaskExecutor) DownloadArtefacts(artefactdir, storagedir string) error {
 		}
 	}
 
+	return nil
+}
+
+// prepareStorageEncryption requests to the server the key used to
+// encrypt the storages of the task. It returns the directory where the
+// storages must be downloaded: the encrypted files are decrypted in
+// storagedir by InjectStorage.
+func (d *TaskExecutor) prepareStorageEncryption(storagedir string) (string, error) {
+	// The encryption is mandatory. The session key is negotiated once per
+	// task (it could be already available for the secrets).
+	key, err := d.sessionKey()
+	if err != nil {
+		return "", fmt.Errorf("storage encryption not available: %w", err)
+	}
+
+	enc := strings.TrimRight(storagedir, "/") + ".enc"
+	if err := os.MkdirAll(enc, 0700); err != nil {
+		return "", err
+	}
+	d.MottainaiClient.SetStorageKey(key)
+	d.Context.StorageKey = key
+	d.Context.EncStorageDir = enc
+	d.Report("Storage encryption enabled (" + storagecrypt.Scheme + ")")
+	return enc, nil
+}
+
+// clearStorageKey wipes the key of the task.
+func (d *TaskExecutor) clearStorageKey() {
+	if d.Context.StorageKey != nil {
+		d.Context.StorageKey.Wipe()
+		d.Context.StorageKey = nil
+		d.MottainaiClient.SetStorageKey(nil)
+	}
+}
+
+// InjectStorage decrypts the storages in storagedir. It's called by the
+// executors just before mounting/pushing storagedir in the container.
+// The encrypted files and the key are removed.
+func (d *TaskExecutor) InjectStorage(storagedir string) error {
+	if d.Context.StorageKey == nil {
+		return nil
+	}
+	key := d.Context.StorageKey
+	enc := d.Context.EncStorageDir
+
+	defer func() {
+		d.clearStorageKey()
+		os.RemoveAll(enc)
+		d.Context.EncStorageDir = ""
+	}()
+
+	n, err := key.DecryptTree(enc, storagedir, true)
+	if err != nil {
+		d.Report("Error on decrypt storage files: " + err.Error())
+		return err
+	}
+	d.Report(fmt.Sprintf("Decrypted %d storage files", n))
 	return nil
 }
 
@@ -179,7 +249,43 @@ func (d *TaskExecutor) UploadArtefacts(folder string) error {
 		filterRegexp = append(filterRegexp, r)
 	}
 
-	err = filepath.Walk(folder, func(path string, f os.FileInfo, err error) error {
+	// Tar stream transfer (agent.transfer_mode: tar or the
+	// tarstream_output_spec of the task): the push filters are
+	// inclusions, so with filters the files are sent one by one. The
+	// specfile is applied by the server.
+	tarMode, compression := fetcher.TarTransfer()
+	outputSpec := task_info.TarStreamOutputSpec
+	if outputSpec != nil {
+		tarMode, compression = true, fetcher.TransferCompression()
+	}
+	if tarMode && len(filterRegexp) == 0 {
+		msg := "Uploading the artefacts as tar stream (" + compression + ")"
+		if outputSpec != nil {
+			msg += " with tarstream_output_spec"
+		}
+		d.Report(msg)
+		report, err := fetcher.UploadArtefactsArchive(folder, compression, nil, outputSpec)
+		if err != nil {
+			d.Report("Error on upload the artefacts: " + err.Error())
+			return err
+		}
+		for _, s := range report.Skipped {
+			d.Report("Skipped unsafe entry " + s)
+		}
+		d.Report(fmt.Sprintf("Uploaded %d files (%d bytes), %d symlinks, %d filtered",
+			report.Files, report.Bytes, report.Symlinks, report.Filtered))
+		return nil
+	}
+
+	// WalkDir doesn't follow symlinks and UploadFile uploads them as
+	// links: the content outside the artefacts directory is never read.
+	err = filepath.WalkDir(folder, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
 
 		skipped := false
 		if len(task_info.ArtefactPushFilters) > 0 {
@@ -223,6 +329,12 @@ func (d *TaskExecutor) Clean() error {
 			d.Report("Warn: (cleanup failed on " + d.Context.ArtefactDir + ") : " + err.Error())
 		}
 	}
+	if len(d.Context.EncStorageDir) > 0 {
+		os.RemoveAll(d.Context.EncStorageDir)
+		d.Context.EncStorageDir = ""
+	}
+	d.clearStorageKey()
+	d.clearSecrets()
 	if len(d.Context.StorageDir) > 0 {
 		if err := os.RemoveAll(d.Context.StorageDir); err != nil {
 			d.Report("Warn: (cleanup failed on " + d.Context.StorageDir + ") : " + err.Error())
@@ -305,7 +417,7 @@ func (d *TaskExecutor) ReportRaw(v ...interface{}) {
 		}
 	}
 	if d.Context.StandardOutput {
-		log.Print(msg)
+		log.Print(d.MaskOutput(msg))
 	}
 }
 
@@ -381,6 +493,13 @@ func (d *TaskExecutor) Setup(docID string) error {
 	d.Context.ArtefactDir = artdir
 	d.Context.StorageDir = storagetmp
 
+	// Secrets (and source credentials) delivered with the session key
+	// negotiated with the server: only in memory and tmpfs.
+	if err := d.PrepareSecrets(&task_info); err != nil {
+		d.Report("!! Error on prepare secrets: " + err.Error())
+		return err
+	}
+
 	// Fetch git repo (for now only one supported) and checkout commit
 	if len(task_info.Source) > 0 {
 		d.Report("> Cloning git repo: " + task_info.Source + " in : " + tmp_buildpath)
@@ -394,6 +513,10 @@ func (d *TaskExecutor) Setup(docID string) error {
 			URL:      task_info.Source,
 			Progress: d,
 		}
+		if task_info.Branch != "" && task_info.Commit == "" {
+			opts.ReferenceName = plumbing.NewBranchReferenceName(task_info.Branch)
+			opts.SingleBranch = true
+		}
 		gitCheck := os.Getenv("GIT_SSL_NO_VERIFY")
 		if gitCheck != "" {
 			opts.InsecureSkipTLS = true
@@ -401,30 +524,15 @@ func (d *TaskExecutor) Setup(docID string) error {
 
 		if task_info.PrivKey != "" {
 
-			auth := task_info.PrivKey
-			var s secret.Secret
-			req := &schema.Request{
-				Route:   v1.Schema.GetSecretRoute("show"),
-				Target:  &s,
-				Options: map[string]interface{}{"id": task_info.PrivKey},
+			// The credentials are delivered by the server with the
+			// secrets of the task (privkey references a secret granted
+			// to the project).
+			v := d.gitAuthSecret()
+			if v == nil {
+				return errors.New("source credentials not delivered for secret " + task_info.PrivKey)
 			}
-			err := fetcher.Handle(req)
-
-			if err == nil && s.Secret != "" {
-				d.Report("Found secret by id.")
-				auth = s.Secret
-			} else {
-				req := &schema.Request{
-					Route:   v1.Schema.GetSecretRoute("show_by_name"),
-					Target:  &s,
-					Options: map[string]interface{}{"name": task_info.PrivKey},
-				}
-				err := fetcher.Handle(req)
-				if err == nil && s.Secret != "" {
-					d.Report("Found secret by name.")
-					auth = s.Secret
-				}
-			}
+			d.Report("Using the source credentials delivered with the secrets.")
+			auth := string(v)
 
 			if strings.HasPrefix(auth, "auth:") {
 				d.Report("Found secret with auth prefix.")

@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package utils
@@ -68,7 +51,7 @@ func ContainerOutputAttach(callback func(string), client *docker.Client, contain
 		Stderr:       true,
 		Logs:         true,
 	}
-	log.Info("Attaching to container " + container.ID)
+	log.Info("%s", "Attaching to container "+container.ID)
 	go client.AttachToContainer(options)
 	go func(reader io.Reader, container *docker.Container) {
 		scanner := bufio.NewScanner(reader)
@@ -76,7 +59,7 @@ func ContainerOutputAttach(callback func(string), client *docker.Client, contain
 			callback(scanner.Text())
 		}
 		if err := scanner.Err(); err != nil {
-			log.Info("There was an error with the scanner in attached container:" + err.Error())
+			log.Info("%s", "There was an error with the scanner in attached container:"+err.Error())
 		}
 	}(r, container)
 	return nil
@@ -140,7 +123,7 @@ func ContainerDeploy(config *Config, args []string, volumes []string, head strin
 			if onok == false {
 				on = "always"
 			}
-			log.Info("Committing to " + repository + " \n\tTag:" + tag + " Message: " + message + " Author: " + author)
+			log.Info("%s", "Committing to "+repository+" \n\tTag:"+tag+" Message: "+message+" Author: "+author)
 
 			if repositoryok {
 
@@ -159,7 +142,7 @@ func ContainerDeploy(config *Config, args []string, volumes []string, head strin
 							if err != nil {
 								log.Error(2, "Image commit failed: %v", err)
 							} else {
-								log.Info("Image committed to ID: " + Image.ID)
+								log.Info("%s", "Image committed to ID: "+Image.ID)
 							}
 						}
 					default:
@@ -174,7 +157,7 @@ func ContainerDeploy(config *Config, args []string, volumes []string, head strin
 						if err != nil {
 							log.Error(2, "Image commit failed: %v", err)
 						} else {
-							log.Info("Image committed to ID: " + Image.ID)
+							log.Info("%s", "Image committed to ID: "+Image.ID)
 						}
 					}
 				} else {
@@ -189,7 +172,7 @@ func ContainerDeploy(config *Config, args []string, volumes []string, head strin
 					if err != nil {
 						log.Error(2, "Image commit failed: %v", err)
 					} else {
-						log.Info("Image committed to ID: " + Image.ID)
+						log.Info("%s", "Image committed to ID: "+Image.ID)
 					}
 				}
 			} else {
@@ -204,7 +187,7 @@ func ContainerDeploy(config *Config, args []string, volumes []string, head strin
 	if err != nil {
 		log.Error(2, "Failed: %v", err)
 	}
-	log.Info("Starting container: " + container.ID)
+	log.Info("%s", "Starting container: "+container.ID)
 	volumes = append(volumes, config.Volumes...)
 	err = client.StartContainer(container.ID, &docker.HostConfig{Binds: volumes, LogConfig: docker.LogConfig{Type: "json-file"}})
 	if err != nil {
@@ -218,7 +201,7 @@ func ContainerDeploy(config *Config, args []string, volumes []string, head strin
 	}
 
 	logfile := config.LogDir + "/" + head + ".json"
-	log.Info("Copying " + container.LogPath + " to " + logfile)
+	log.Info("%s", "Copying "+container.LogPath+" to "+logfile)
 	err = CopyFileContents(container.LogPath, logfile)
 	os.Chmod(logfile, os.FileMode(config.LogPerm))
 	if err != nil {

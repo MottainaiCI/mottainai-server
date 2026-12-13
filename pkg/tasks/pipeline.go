@@ -1,24 +1,6 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@funtoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package agenttasks
@@ -36,14 +18,20 @@ import (
 type Pipeline struct {
 	ID string `json:"ID" yaml:"ID,omitempty" form:"ID"` // ARMv7l overflows :(
 
-	Chain []string        `json:"chain,omitempty" yaml:"chain,omitempty" form:"chain"`
-	Chord []string        `json:"chord,omitempty" yaml:"chord,omitempty" form:"chord"`
-	Group []string        `json:"group,omitempty" yaml:"group,omitempty" form:"group"`
-	Tasks map[string]Task `json:"tasks" yaml:"tasks,omitempty" form:"tasks"`
+	Chain []string `json:"chain,omitempty" yaml:"chain,omitempty" form:"chain"`
+	Chord []string `json:"chord,omitempty" yaml:"chord,omitempty" form:"chord"`
+	Group []string `json:"group,omitempty" yaml:"group,omitempty" form:"group"`
+	// Dag: dependencies of the tasks (task -> tasks that must end with
+	// success before it). Alternative to chain/group/chord.
+	Dag   map[string][]string `json:"dag,omitempty" yaml:"dag,omitempty" form:"dag"`
+	Tasks map[string]Task     `json:"tasks" yaml:"tasks,omitempty" form:"tasks"`
 
 	Queue string `json:"queue" yaml:"queue,omitempty" form:"queue,omitempty"`
 
-	Owner       string `json:"pipeline_owner_id" yaml:"pipeline_owner_id,omitempty" form:"pipeline_owner_id"`
+	Owner string `json:"pipeline_owner_id" yaml:"pipeline_owner_id,omitempty" form:"pipeline_owner_id"`
+	// Project of the pipeline (and of its tasks). On creation it could be
+	// also "<org>/<project>".
+	ProjectID   string `json:"project_id,omitempty" yaml:"project_id,omitempty" form:"project_id"`
 	Name        string `json:"pipeline_name" yaml:"pipeline_name,omitempty" form:"pipeline_name"`
 	CreatedTime string `json:"created_time" yaml:"created_time,omitempty" form:"created_time"`
 	StartTime   string `json:"start_time,omitempty" yaml:"start_time,omitempty" form:"start_time"`
@@ -86,9 +74,25 @@ func (t *Pipeline) Reset() {
 type PipelineForm struct {
 	*Pipeline
 	Tasks string
+	// DAG of the pipeline encoded in JSON (the forms don't support the
+	// maps).
+	DagJSON string `form:"dag"`
 }
 
 func (p *Pipeline) IsTaskUsed(taskName string) bool {
+	if p.IsDag() {
+		for t, deps := range p.Dag {
+			if t == taskName {
+				return true
+			}
+			for _, d := range deps {
+				if d == taskName {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	if len(p.Chain) > 0 {
 		for _, t := range p.Chain {
 			if taskName == t {
@@ -176,6 +180,27 @@ func NewPipelineFromMap(t map[string]interface{}) Pipeline {
 				}
 				valueField.Set(reflect.ValueOf(r))
 			}
+		}
+
+		if typeField.Type.String() == "map[string][]string" {
+			switch b := t[tag.Get("form")].(type) {
+			case map[string][]string:
+				valueField.Set(reflect.ValueOf(b))
+			case map[string]interface{}:
+				m := map[string][]string{}
+				for k, v := range b {
+					m[k] = []string{}
+					if l, ok := v.([]interface{}); ok {
+						for _, e := range l {
+							if s, ok := e.(string); ok {
+								m[k] = append(m[k], s)
+							}
+						}
+					}
+				}
+				valueField.Set(reflect.ValueOf(m))
+			}
+			continue
 		}
 
 		if typeField.Type.Kind() == reflect.ValueOf(u.Tasks).Kind() {

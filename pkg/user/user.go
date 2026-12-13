@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package user
@@ -29,9 +12,12 @@ import (
 	passlib "github.com/MottainaiCI/passlib"
 )
 
+// Identity is an external account linked to the user (e.g. GitHub).
 type Identity struct {
-	ID        string `json:"identity_id" form:"identity_id"`
-	Provider  string `json:"provider" form:"provider"`
+	ID       string `json:"identity_id" form:"identity_id"`
+	Provider string `json:"provider" form:"provider"`
+	// Login of the account on the provider.
+	Login     string `json:"login,omitempty" form:"login"`
 	AvatarURL string `json:"avatar_url" form:"avatar_url"`
 }
 
@@ -45,21 +31,12 @@ type User struct {
 	Password string `json:"password" form:"password"`
 	Admin    string `json:"is_admin" form:"is_admin"`
 	Manager  string `json:"is_manager" form:"is_manager"`
-
-	// Integrations
-	GithubState   string `json:"github_state" form:"github_state"`
-	GothicSession string `json:"gothic_session" form:"gothic_session"`
 }
 
 type UserForm struct {
 	Name     string `form:"name"`
 	Email    string `form:"email"`
 	Password string `form:"password"`
-}
-
-func (u *User) StoreGithubIntegrationState(state string, session string) {
-	u.GithubState = state
-	u.GothicSession = session
 }
 
 func (u *User) AddIdentity(t string, i *Identity) {
@@ -100,11 +77,10 @@ func (u *User) IsAdmin() bool {
 	return false
 }
 
-func (u *User) IsManagerOrAdmin() bool {
-	if u.IsAdmin() || u.IsManager() {
-		return true
-	}
-	return false
+// Sanitize removes the credentials before returning the user to the
+// clients.
+func (u *User) Sanitize() {
+	u.Password = ""
 }
 
 func (u *User) MakeAdmin() {
@@ -240,7 +216,29 @@ func (t *User) ToMap() map[string]interface{} {
 		ts[tag.Get("form")] = valueField.Interface()
 		//fmt.Printf("Field Name: %s,\t Field Value: %v,\t Tag Value: %s\n", typeField.Name, valueField.Interface(), tag.Get("tag_name"))
 	}
+	// The identities are stored with the keys read by NewIdentityFromMap
+	// (the database drivers don't use the struct tags).
+	ts["identities"] = t.IdentitiesToMap()
 	return ts
+}
+
+// ToMap returns the identity with the keys of the form tags.
+func (i *Identity) ToMap() map[string]interface{} {
+	return map[string]interface{}{
+		"identity_id": i.ID,
+		"provider":    i.Provider,
+		"login":       i.Login,
+		"avatar_url":  i.AvatarURL,
+	}
+}
+
+// IdentitiesToMap returns the identities ready to be stored.
+func (t *User) IdentitiesToMap() map[string]interface{} {
+	ans := map[string]interface{}{}
+	for k, v := range t.Identities {
+		ans[k] = v.ToMap()
+	}
+	return ans
 }
 
 func (t *UserForm) ToMap() map[string]interface{} {

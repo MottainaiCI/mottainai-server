@@ -1,24 +1,6 @@
 /*
-
-Copyright (C) 2021  Daniele Rondina, geaaru@sabayonlinux.org
-
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package client
@@ -27,10 +9,10 @@ import (
 	"bytes"
 	"encoding/json"
 
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
 	event "github.com/MottainaiCI/mottainai-server/pkg/event"
 	queues "github.com/MottainaiCI/mottainai-server/pkg/queues"
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
 )
 
 func (d *Fetcher) NodeQueueCreate(agentKey, nodeId string, queues map[string][]string) (event.APIResponse, error) {
@@ -130,11 +112,12 @@ func (d *Fetcher) NodeQueueDelTask(agentKey, nodeId, queue, taskid string) (even
 	return d.HandleAPIResponse(req)
 }
 
-func (d *Fetcher) QueueCreate(name string) (event.APIResponse, error) {
+func (d *Fetcher) QueueCreate(orgID, name string) (event.APIResponse, error) {
 	req := &schema.Request{
 		Route: v1.Schema.GetQueueRoute("create"),
 		Options: map[string]interface{}{
 			":name": name,
+			"org":   orgID,
 		},
 	}
 

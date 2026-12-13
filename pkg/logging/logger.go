@@ -1,29 +1,13 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package logging
 
 import (
 	"os"
+	"strings"
 
 	"log"
 
@@ -36,22 +20,29 @@ type Logger struct{ *logrus.Logger }
 
 func New() *Logger { return &Logger{Logger: logrus.New()} }
 
+// SetupWithConfig configures the logger: the level is general.loglevel
+// (debug, info, warn, error; case insensitive, info by default) and
+// general.debug forces the debug level. The requests are logged at the
+// info level.
 func (l *Logger) SetupWithConfig(defaultLogger bool, config *setting.Config) {
 	l.Setup(defaultLogger)
-	if len(config.GetGeneral().LogLevel) > 0 {
-		switch config.GetGeneral().LogLevel {
-		case "info":
-			l.SetLevel(logrus.InfoLevel)
-		case "warn":
-			l.SetLevel(logrus.WarnLevel)
-		case "debug":
-			l.SetLevel(logrus.DebugLevel)
-		case "error":
-			l.SetLevel(logrus.ErrorLevel)
-		default:
-			l.SetLevel(logrus.DebugLevel)
-		}
+	l.SetLevel(LevelFromConfig(config.GetGeneral()))
+}
+
+// LevelFromConfig returns the log level of the configuration.
+func LevelFromConfig(g *setting.GeneralConfig) logrus.Level {
+	if g.Debug {
+		return logrus.DebugLevel
 	}
+	switch strings.ToLower(strings.TrimSpace(g.LogLevel)) {
+	case "debug", "trace":
+		return logrus.DebugLevel
+	case "warn", "warning":
+		return logrus.WarnLevel
+	case "error":
+		return logrus.ErrorLevel
+	}
+	return logrus.InfoLevel
 }
 
 func (l *Logger) Setup(defaultLogger bool) {

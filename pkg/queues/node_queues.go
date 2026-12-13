@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2021 Daniele Rondina <geaaru@sabayonlinux.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package queues
@@ -98,4 +81,41 @@ func (t *NodeQueues) ToMap() map[string]interface{} {
 	}
 
 	return ts
+}
+
+// SyncNodeQueueKeys aligns the queues of a node queue document with the
+// effective queues of the node: the missing queues are added and the
+// queues no more assigned to the node are removed only when they are
+// without tasks (the tasks already assigned to the node must be
+// completed). It returns the new map and true if it's changed.
+func SyncNodeQueueKeys(current map[string][]string, effective map[string]int) (map[string][]string, bool) {
+	ans := make(map[string][]string, len(effective))
+	changed := false
+	for k, tasks := range current {
+		if _, ok := effective[k]; ok || len(tasks) > 0 {
+			if tasks == nil {
+				tasks = []string{}
+			}
+			ans[k] = tasks
+		} else {
+			changed = true
+		}
+	}
+	for k := range effective {
+		if _, ok := ans[k]; !ok {
+			ans[k] = []string{}
+			changed = true
+		}
+	}
+	return ans, changed
+}
+
+// HasTasks returns true if there are tasks in a queue of the node.
+func (t *NodeQueues) HasTasks() bool {
+	for _, tasks := range t.Queues {
+		if len(tasks) > 0 {
+			return true
+		}
+	}
+	return false
 }

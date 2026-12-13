@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package organization
@@ -25,70 +8,69 @@ package organization
 import "testing"
 
 func TestNewOrgFromMap(t *testing.T) {
-
 	U := NewOrganizationFromMap(map[string]interface{}{
-		"owners":   []interface{}{"mudler", "borg"},
+		"managers": []interface{}{"mudler", "borg"},
 		"projects": []string{"foo", "bar"},
 		"members":  []string{"1", "2"},
 		"name":     "42",
 	})
-	U.AddAdmin("duck")
-	U.AddAdmin("go")
-	if !U.ContainsOwner("mudler") {
-		t.Error("Invalid owners", U)
-		return
+	if U.Managers[0] != "mudler" || U.Managers[1] != "borg" ||
+		U.Name != "42" || U.Projects[1] != "bar" || U.Members[1] != "2" {
+		t.Fatal("Invalid org, mismatched data", U)
 	}
 
-	if U.Owners[0] != "mudler" || U.Owners[1] != "borg" ||
-		U.Name != "42" ||
-		U.Projects[1] != "bar" ||
-		U.Projects[0] != "foo" ||
-		U.Admins[1] != "go" ||
-		U.Members[1] != "2" ||
-		U.Members[0] != "1" {
-		t.Error("Invalid org, mismatched data", U)
+	uu := NewOrganizationFromMap(U.ToMap())
+	if uu.Managers[0] != "mudler" || uu.Name != "42" ||
+		uu.Projects[0] != "foo" || uu.Members[0] != "1" {
+		t.Fatal("Invalid org, mismatched data", uu)
 	}
-
-	m := U.ToMap()
-	uu := NewOrganizationFromMap(m)
-	if uu.Owners[0] != "mudler" || uu.Owners[1] != "borg" ||
-		uu.Name != "42" ||
-		uu.Projects[1] != "bar" ||
-		uu.Projects[0] != "foo" ||
-		uu.Members[1] != "2" ||
-		uu.Members[0] != "1" {
-		t.Error("Invalid org, mismatched data", U)
+	if !uu.ContainsManager("mudler") || uu.ContainsManager("invalid") {
+		t.Error("Invalid managers", uu)
 	}
-
-	if !uu.ContainsOwner("mudler") {
-		t.Error("Invalid owners", uu)
-	}
-	if uu.ContainsOwner("invalid") {
-		t.Error("Invalid owners", uu)
-	}
-	if !uu.ContainsMember("2") {
+	if !uu.ContainsMember("2") || uu.ContainsMember("invalid") {
 		t.Error("Invalid members", uu)
 	}
-	if uu.ContainsMember("invalid") {
-		t.Error("Invalid members", uu)
-	}
-	if !uu.ContainsAdmin("go") {
-		t.Error("Invalid admin", uu)
-	}
-	if uu.ContainsAdmin("invalid") {
-		t.Error("Invalid admin", uu)
+}
+
+func TestRoles(t *testing.T) {
+	org := &Organization{Name: "acme"}
+	if err := org.Validate(); err == nil {
+		t.Error("an organization without managers must be invalid")
 	}
 
-	uu.AddAdmin("test")
-	uu.AddOwner("test2")
-	uu.AddMember("test3")
-	if !uu.ContainsAdmin("test") {
-		t.Error("Invalid admin", uu)
+	org.SetRole("m", RoleManager)
+	org.SetRole("u", RoleMember)
+	if err := org.Validate(); err != nil {
+		t.Fatal(err)
 	}
-	if !uu.ContainsOwner("test2") {
-		t.Error("Invalid owners", uu)
+	if org.RoleOf("m") != RoleManager || !org.IsManager("m") || !org.IsMember("m") {
+		t.Error("invalid manager role")
 	}
-	if !uu.ContainsMember("test3") {
-		t.Error("Invalid members", uu)
+	if org.RoleOf("u") != RoleMember || org.IsManager("u") || !org.IsMember("u") {
+		t.Error("invalid member role")
+	}
+	if org.RoleOf("x") != RoleNone || org.RoleOf("") != RoleNone {
+		t.Error("invalid role of an unknown user")
+	}
+
+	// Promotion replaces the previous role.
+	org.SetRole("u", RoleManager)
+	if org.ContainsMember("u") || !org.ContainsManager("u") {
+		t.Error("promotion must replace the member role", org)
+	}
+	org.SetRole("u", RoleNone)
+	if org.RoleOf("u") != RoleNone {
+		t.Error("RoleNone must remove the user")
+	}
+
+	for in, want := range map[string]Role{"manager": RoleManager, "member": RoleMember, "user": RoleMember} {
+		if r, err := NewRole(in); err != nil || r != want {
+			t.Errorf("NewRole(%s) = %v, %v", in, r, err)
+		}
+	}
+	for _, in := range []string{"owner", "admin", ""} {
+		if _, err := NewRole(in); err == nil {
+			t.Errorf("NewRole(%s) must fail", in)
+		}
 	}
 }

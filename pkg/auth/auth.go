@@ -1,139 +1,171 @@
 /*
-
-Copyright (C) 2017-2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package auth
 
 import (
+	"net/http"
 	"strings"
+	"time"
 
 	log "gopkg.in/clog.v1"
 
+	token "github.com/MottainaiCI/mottainai-server/pkg/token"
 	user "github.com/MottainaiCI/mottainai-server/pkg/user"
 
 	utils "github.com/MottainaiCI/mottainai-server/pkg/utils"
-	"github.com/go-macaron/session"
 
 	database "github.com/MottainaiCI/mottainai-server/pkg/db"
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	macaron "gopkg.in/macaron.v1"
 )
 
 func IsAPIPath(url string, c *setting.WebConfig) bool {
 	return strings.HasPrefix(url, c.BuildURI("/api/"))
 }
 
-// SignedInID returns the id of signed in user.
-func SignedInID(c *macaron.Context, sess session.Store) string {
-	db := database.Instance().Driver
-	// Check access token.
-	//if IsAPIPath(c.Req.URL.Path) {
-	tokenSHA := c.Query("token")
-	if len(tokenSHA) <= 0 {
-		tokenSHA = c.Query("access_token")
+// requestToken returns the API token of the request: query parameter
+// token/access_token or header "Authorization: token <key>".
+func requestToken(req *http.Request) string {
+	q := req.URL.Query()
+	tokenSHA := q.Get("token")
+	if len(tokenSHA) == 0 {
+		tokenSHA = q.Get("access_token")
 	}
 	if len(tokenSHA) == 0 {
-		// Well, check with header again.
-		auHead := c.Req.Header.Get("Authorization")
-		if len(auHead) > 0 {
-
-			auths := strings.Fields(auHead)
-			if len(auths) == 2 && strings.EqualFold(auths[0], "token") {
-				tokenSHA = auths[1]
-			}
+		auths := strings.Fields(req.Header.Get("Authorization"))
+		if len(auths) == 2 && strings.EqualFold(auths[0], "token") {
+			tokenSHA = auths[1]
 		}
 	}
+	return tokenSHA
+}
+
+// HasToken returns true if the request contains an API token.
+func HasToken(req *http.Request) bool {
+	return requestToken(req) != ""
+}
+
+// TokenTouchInterval is the min interval between the updates of the last
+// usage of a token.
+const TokenTouchInterval = 5 * time.Minute
+
+// touchToken updates the last usage of the token (at most every
+// TokenTouchInterval).
+func touchToken(t *token.Token, now time.Time) {
+	if t.LastUsed != "" {
+		if last, err := time.Parse(time.RFC3339, t.LastUsed); err == nil &&
+			now.Sub(last) < TokenTouchInterval {
+			return
+		}
+	}
+	err := database.Instance().Driver.UpdateToken(t.ID, map[string]interface{}{
+		"last_used": now.Format(time.RFC3339),
+	})
+	if err != nil {
+		log.Error(2, "Update last usage of the token %s: %v", t.ID, err)
+	}
+}
+
+// SignedInID returns the id of signed in user: the user of the API
+// token or the user of the session (sessionUID).
+func SignedInID(req *http.Request, sessionUID string) string {
+	uid, _ := signedIn(req, sessionUID)
+	return uid
+}
+
+// signedIn returns the id of the user and the API token of the request
+// (nil for the sessions).
+func signedIn(req *http.Request, sessionUID string) (string, *token.Token) {
+	db := database.Instance().Driver
 
 	// Let's see if token is valid.
-	if len(tokenSHA) > 0 {
+	if tokenSHA := requestToken(req); len(tokenSHA) > 0 {
 		t, err := db.GetTokenByKey(tokenSHA)
 		if err != nil {
 			log.Error(2, "GetTokenByKey: %v", err)
-			return ""
+			return "", nil
 		}
-		return t.UserId
+		now := time.Now().UTC()
+		if t.IsExpired(now) {
+			log.Warn("API token %s of the user %s expired at %s", t.ID, t.UserId, t.ExpiresAt)
+			return "", nil
+		}
+		touchToken(&t, now)
+		return t.UserId, &t
 	}
-	//}
 
-	uid := sess.Get("uid")
-	if uid == nil {
-		return ""
+	if sessionUID == "" {
+		return "", nil
 	}
-	if id, ok := uid.(string); ok {
-		if _, err := db.GetUser(id); err != nil {
-			//	if !errors.New("User not found" + err) {
-			log.Error(2, "GetUserByID: %v", err)
-			//	}
-			return ""
-		}
-		return id
+	if _, err := db.GetUser(sessionUID); err != nil {
+		log.Error(2, "GetUserByID: %v", err)
+		return "", nil
 	}
-	return ""
+	return sessionUID, nil
+}
+
+// SignedInUserToken returns the user of the request, the API token used
+// (nil for sessions and basic auth) and true for the basic auth. The
+// user of a token bound to an organization or a project never has the
+// superadmin profile.
+func SignedInUserToken(req *http.Request, sessionUID string) (*user.User, *token.Token, bool) {
+	uid, t := signedIn(req, sessionUID)
+	if uid == "" {
+		u, basic := basicAuthUser(req)
+		return u, nil, basic
+	}
+	u, err := database.Instance().Driver.GetUser(uid)
+	if err != nil {
+		log.Error(4, "GetUser Error: %v", err)
+		return nil, nil, false
+	}
+	if t != nil && t.IsScoped() {
+		u.RemoveAdmin()
+	}
+	return &u, t, false
 }
 
 // SignedInUser returns the user object of signed user.
 // It returns a bool value to indicate whether user uses basic auth or not.
-func SignedInUser(ctx *macaron.Context, sess session.Store) (*user.User, bool) {
+func SignedInUser(req *http.Request, sessionUID string) (*user.User, bool) {
+	u, _, basic := SignedInUserToken(req, sessionUID)
+	return u, basic
+}
+
+// basicAuthUser verifies the basic auth of the request with the password
+// providers.
+func basicAuthUser(req *http.Request) (*user.User, bool) {
 	var u user.User
 	var err error
 	db := database.Instance().Driver
 
-	uid := SignedInID(ctx, sess)
-
-	if uid == "" {
-
-		// Check with basic auth.
-		baHead := ctx.Req.Header.Get("Authorization")
-		if len(baHead) > 0 {
-			auths := strings.Fields(baHead)
-			if len(auths) == 2 && auths[0] == "Basic" {
-				uname, passwd, _ := utils.BasicAuthDecode(auths[1])
-				onlyuser_val, err := db.GetSettingByKey(
-					setting.SYSTEM_SIGNIN_ONLY_USERVALIDATION)
-				if err == nil {
-					if onlyuser_val.IsEnabled() {
-						u, err = db.GetUserByName(uname)
-					} else {
-						u, err = db.SignIn(uname, passwd)
-					}
-				} else {
-					// If setting is not present erro is No settingname found
-					// I consider so that user and password validation is enable
-					u, err = db.SignIn(uname, passwd)
-				}
-				if err != nil {
-					log.Error(4, "SignIn error : %v", err)
-					return nil, false
-				}
-
-				return &u, true
-			}
+	baHead := req.Header.Get("Authorization")
+	if len(baHead) == 0 {
+		return nil, false
+	}
+	auths := strings.Fields(baHead)
+	if len(auths) != 2 || auths[0] != "Basic" {
+		return nil, false
+	}
+	uname, passwd, _ := utils.BasicAuthDecode(auths[1])
+	onlyuser_val, serr := db.GetSettingByKey(
+		setting.SYSTEM_SIGNIN_ONLY_USERVALIDATION)
+	if serr == nil && onlyuser_val.IsEnabled() {
+		u, err = db.GetUserByName(uname)
+	} else if r := Default(); r != nil {
+		var pu *user.User
+		pu, err = r.PasswordLogin(req.Context(), "", uname, passwd)
+		if pu != nil {
+			u = *pu
 		}
-		return nil, false
+	} else {
+		u, err = db.SignIn(uname, passwd)
 	}
-
-	u, err = db.GetUser(uid)
 	if err != nil {
-		log.Error(4, "GetUser Error: %v", err)
+		log.Error(4, "SignIn error : %v", err)
 		return nil, false
 	}
-	return &u, false
+	return &u, true
 }
