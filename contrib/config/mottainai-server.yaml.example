@@ -43,17 +43,21 @@ web:
   # application_branding_logo_small: "/path/to/your/logo_small"
   # application_branding_favicon: "/path/to/your/favicon.ico"
 
-  # Web templates directory
-  # template_dir: "./"
-
-  # Root path ???
+  # Directory with the public files (served from public/)
   root_path: './'
 
-  # Define value for header Access-Control-Allow-Origin
-  # access_control_allow_origin: '*'
+  # Origins of the dashboards served by other sites/origins (CORS with
+  # credentials), separated by commas. '*' allows every origin but
+  # without credentials (no session cookie).
+  # access_control_allow_origin: 'https://dashboard.example.org'
 
   # Enable/Disable Embedded WebHook Server
   embed_webhookserver: True
+
+  # File with the id of the server instance (generated on the first
+  # start, stable across restarts). Every server process on the same
+  # node needs its own file; don't share or copy it between nodes.
+  # instance_id_file: /var/lib/mottainai/mottainai-server.id
 
   # Upload temporary directory where store uploading files
   # before move to right position.
@@ -63,30 +67,51 @@ web:
   # access_token: ''
 
   # WebHook Github Parameters
-  # github_token: 'xxxx'
+  # API token used to report the commit statuses.
   # github_token_user: 'xxx'
-  # github_secret: 'xxxx'
   # webhook_token: 'xxxxx'
-  # Do not change `/integrations/github/callback` as that's the route
-  # the dashboard is configured to handle the callback
-  # github_callback: "http://url_to_mottainai_server/callbacks/integrations/github"
 
-  # Session store
-  # If no option is provided, in-memory store is used by default i.e.
-  # sessions are cleared on server restart
-  # See https://go-macaron.com/middlewares/session for more information
-  # Available options: redis
-  # session_provider: redis
-  # session_provider_config: addr=127.0.0.1:6379,prefix=mottainai:sessions:
+  # Sessions of the dashboard: stateless cookies signed and encrypted
+  # with session_key (at least 32 chars, e.g. `openssl rand -base64 32`).
+  # All the server instances must share the same key. When empty a
+  # random key is generated at start (the sessions are lost on restart).
+  # session_key: ""
+  # Validity of the sessions in seconds (default 14 days).
+  # session_max_age: 1209600
+  # Validity of the API tokens of the users: a duration like 90d or 720h.
+  # token_default_ttl is used for the tokens created without expiration
+  # (empty: never expire, or token_max_ttl when defined); token_max_ttl is
+  # the max validity (empty: unlimited).
+  # token_default_ttl: "90d"
+  # token_max_ttl: "365d"
+  # SameSite of the session cookie: lax (default), strict or none.
+  # Use none (https required) when the dashboard is on another site
+  # (another registrable domain); lax works for the dashboards on a
+  # subdomain of the same domain (e.g. ci.example.org and
+  # dashboard.example.org).
+  # session_same_site: lax
 
 db:
-  engine: 'tiedot'
+  # Values: mongodb (default), arangodb
+  engine: 'mongodb'
 
-  # Configuration params for tiedot adapter
-  db_path: '/srv/mottainai/web/db'
+  # Configuration params for mongodb adapter
+  mongo_uri: 'mongodb://127.0.0.1:27017/?replicaSet=rs0'
+  db_name: 'mottainai'
+  # Optional credentials (could be defined also inside the URI)
+  # db_user: ''
+  # db_password: ''
+  # mongo_timeout_sec: 10
+  # mongo_max_pool_size: 0
+  # TLS: CA file and optional client certificate
+  # mongo_tls_ca: '/etc/mottainai/mongo-ca.pem'
+  # db_certpath: ''
+  # db_keypath: ''
 
 storage:
-  # Define type of storage for users data
+  # Define type of storage for users data.
+  # Values: dir (local filesystem), s3 (S3 compatible object storage).
+  # Build logs are always written on artefact_path.
   type: 'dir'
 
   # Artefacts paths
@@ -96,13 +121,119 @@ storage:
   # Storages path
   storage_path: '/srv/mottainai/web/storage'
 
+  # Default TTL (seconds) of the Cache-Control of the files of the
+  # namespaces (each namespace could override it). 0 means "no-cache":
+  # clients and CDN revalidate the files with the ETag.
+  namespace_cache_ttl: 0
+
+  # Quotas of the directories of organizations and namespaces.
+  # quota:
+  #   enable: false
+  #   # zfs, btrfs, xfs (dir backend) or app (accounting of the
+  #   # application, the only provider of the s3 backend).
+  #   provider: app
+  #   default_org: ''            # e.g. 200G
+  #   default_namespace: ''      # e.g. 10G
+  #   org_areas: [namespaces, storages]
+  #   rescan_sec: 600
+  #   zfs_datasets:
+  #     namespaces: tank/mottainai/namespaces
+  #     storages: tank/mottainai/storages
+  #   xfs_mountpoints: {}
+
+  # S3 options used with type: s3
+  # s3:
+  #   endpoint: 's3.amazonaws.com'      # or silo:9000
+  #   region: 'eu-west-1'
+  #   bucket: 'mottainai'
+  #   # Optional prefix for all the objects
+  #   prefix: ''
+  #   # Without access_key/secret_key the AWS/MinIO env variables
+  #   # or the IAM role are used.
+  #   access_key: ''
+  #   secret_key: ''
+  #   use_ssl: true
+  #   # Required by Silo/MinIO and others S3 compatible services
+  #   path_style: false
+  #   create_bucket: false
+  #   # A bucket per organization (<bucket_prefix><org>, created on the
+  #   # first write); the personal storages remain in bucket.
+  #   bucket_per_org: false
+  #   bucket_prefix: 'mottainai-'
+  #   # When > 0 downloads are redirected to a presigned URL
+  #   # valid for N seconds instead of being proxied by the server.
+  #   presigned_ttl_sec: 0
+
+  # Encrypt the storage files downloaded by the agents with a session key
+  # negotiated at task setup (ephemeral X25519 handshake + HKDF; files
+  # encrypted with Argon2id + AES-256-GCM like lxd-compose). No key is
+  # stored: the server returns a ticket sealed with encryption_key.
+  # The encryption is always enabled.
+  # Master key (base64, min 32 bytes) used to seal the tickets.
+  # Generate it with: lxd-compose security genkey
+  # or: head -c 64 /dev/urandom | base64 -w0
+  # When empty a random key is generated at startup (valid only for the
+  # process lifetime and a single server instance).
+  # encryption_key: ''
+  # Ticket validity in seconds (0: web.task_deadline, 6h when also 0).
+  # encryption_ticket_ttl: 0
+  # Argon2id options (lxd-compose defaults).
+  # encryption_dka:
+  #   time_iterations: 3
+  #   # KiB
+  #   memory_usage: 65536
+  #   key_length: 32
+  #   parallelism: 4
+
+# Job that updates the collection with the daily task statistics
+# per platform, organization and user
+# (API: GET /api/v1/stats/daily?from=YYYY-MM-DD&to=YYYY-MM-DD).
+# Audit trail (collection AuditEvents).
+audit:
+  # Run the cleanup on this instance: with more instances enable it only
+  # on one (the secondary nodes don't run the queries of the cleanup).
+  retention_enable: false
+  # Cleanup of the events older than N days (0: never removed).
+  retention_days: 0
+  # Interval between two cleanups (Go duration).
+  cleanup_interval: '1h'
+
+stats:
+  enable: true
+  # Interval between two updates (Go duration)
+  interval: '15m'
+  # Days recalculated at the first update after the start
+  history_days: 90
+  # Days recalculated at the next updates (today included)
+  lookback_days: 2
+
+# OpenAPI spec and Swagger UI (<path>/index.html, spec <path>/doc.json)
+swagger:
+  enable: false
+  path: '/api/v1/docs'
+  # public, user (logged users) or admin
+  visibility: 'user'
+  # API groups exposed (empty for all): auth, tasks, nodes, namespaces,
+  # aliases, storages, secrets, webhooks, users, tokens, settings, stats,
+  # orgs, queues, nodequeues, schedulers
+  include: []
+  exclude: []
+  # Hide the internal groups (queues, nodequeues, schedulers)
+  # unless explicitly included.
+  hide_internal: true
+
 # Mottainai agent options
 agent:
 
-  # Agent key
-  #agent_key: "xxxxxxx"
-  # API Key
-  #api_key: "xxxxxx"
+  # Agent token of the organization (mottainai-cli org agent-token create).
+  # It's possible to use the env variable MOTTAINAI_AGENT__TOKEN.
+  #token: "mta_xxxxxxxx_xxxxxxxx"
+  # Or the file with the token (e.g. a Kubernetes/Docker secret).
+  #token_file: "/etc/mottainai/agent-token"
+
+  # File where the agent stores its node id (stable across restarts).
+  # Default: <parent directory of build_path>/.mottainai-agent-node-id
+  #node_id_file: "/srv/mottainai/.mottainai-agent-node-id"
 
   # Standalone mode. Agent task only specific task
   # standalone: False
@@ -115,8 +246,8 @@ agent:
   #secret_key: "xxxxxxxx"
   #executor:
   #  - lxd
-  #  - virtualbox
   #  - docker
+  #  - ssh
 
   # Define Size of private queue
   # private_queue: 1
@@ -170,6 +301,25 @@ agent:
 
   # Define DID mountpoint
   # docker_in_docker_endpoint: /var/run/docker.sock
+
+  # ----------------------------------
+  # ssh executor options (ssh-compose)
+  # ----------------------------------
+  # Directory with the config.yml of the remotes (ssh-compose format).
+  # ssh_config_dir: "/srv/mottainai/ssh-compose/"
+  # Key used to decrypt an encrypted config.yml
+  # (env MOTTAINAI_AGENT__SSH_CONFIG_KEY).
+  # ssh_config_key: ""
+  # Remote used when the task doesn't define it with the field image.
+  # ssh_default_remote: ""
+  # Directory on the remote where the task files are copied
+  # (<ssh_build_path>/<task id>, removed at the end of the task). The
+  # option mottainai_remote_tpath of a remote (config.yml) overrides it.
+  # ssh_build_path: "/var/tmp/mottainai"
+  # Shell used on the remote to read the task script from stdin.
+  # ssh_shell: "/bin/sh"
+  # Keep the task directory on the remote (debug).
+  # ssh_keep_workdir: false
 
   # ----------------------------------
   # ----------------------------------
@@ -235,3 +385,62 @@ agent:
   #    Workaround used on ARM devices. Default is 1.
   #    wait_sleep: "5"
   # ----------------------------------
+
+# Authentication providers. Every provider verifies the credentials and
+# returns an identity mapped to a local user (identities[<name>]).
+# Without providers only the local authentication is enabled.
+#auth:
+#  providers:
+#    # Users and passwords of the database.
+#    - name: local
+#      type: local
+#
+#    # LDAP: the user is searched with the service account and the
+#    # password is verified with a bind as the user.
+#    - name: corp
+#      type: ldap
+#      label: "Corporate LDAP"
+#      # Create the local user at the first login.
+#      auto_create: true
+#      # Link the identity to the local user with the same email.
+#      link_by_email: false
+#      ldap:
+#        url: "ldaps://ldap.example.org:636"
+#        start_tls: false
+#        insecure_skip_verify: false
+#        ca_cert_file: ""
+#        bind_dn: "cn=mottainai,ou=services,dc=example,dc=org"
+#        bind_password: "xxx"
+#        base_dn: "ou=people,dc=example,dc=org"
+#        user_filter: "(&(objectClass=person)(uid=%s))"
+#        attr_username: uid
+#        attr_email: mail
+#        attr_name: cn
+#
+#    # GitHub OAuth App. The identity "github" identifies the user of the
+#    # GitHub webhooks (system.webhook.internal_only). With link_only
+#    # the provider is used only to link the accounts (no login).
+#    - name: github
+#      type: github
+#      auto_create: false
+#      link_only: false
+#      oauth:
+#        client_id: "xxx"
+#        client_secret: "xxx"
+#        # The server route (the browser is then redirected to the root
+#        # of the application with oauth=ok|error) or a page of the
+#        # dashboard that forwards code and state to it (?format=json).
+#        callback_url: "https://ci.example.org/api/v1/auth/oauth/github/callback"
+#        # GitHub Enterprise:
+#        # url: "https://github.example.com"
+#        # api_url: "https://github.example.com/api/v3/"
+#
+#    # Gitea and Forgejo (e.g. Codeberg).
+#    - name: codeberg
+#      type: forgejo
+#      auto_create: true
+#      oauth:
+#        client_id: "xxx"
+#        client_secret: "xxx"
+#        callback_url: "https://ci.example.org/api/v1/auth/oauth/codeberg/callback"
+#        url: "https://codeberg.org"

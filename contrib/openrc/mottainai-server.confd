@@ -1,0 +1,19 @@
+# Options of /etc/init.d/mottainai-server
+
+# Configuration file.
+#MOTTAINAI_CONFIG="/etc/mottainai/mottainai-server.yaml"
+
+# Command: web (API, static files and embedded webhooks) or daemon (API).
+#MOTTAINAI_COMMAND="web"
+
+# Additional options, e.g. "--setup-admin-user" to create the superadmin
+# at the first start (MOTTAINAI_ADMIN_* variables in MOTTAINAI_ENV_FILE).
+#MOTTAINAI_SERVER_OPTS=""
+
+# File with the environment of the server (KEY=VALUE lines).
+#MOTTAINAI_ENV_FILE="/etc/mottainai/mottainai-server.env"
+
+#MOTTAINAI_USER="mottainai-server"
+#MOTTAINAI_GROUP="mottainai"
+#MOTTAINAI_WORKDIR="/var/lib/mottainai"
+#MOTTAINAI_LOGDIR="/var/log/mottainai"

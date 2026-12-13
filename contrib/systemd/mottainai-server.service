@@ -1,13 +1,24 @@
 [Unit]
 Description=Mottainai Server
-After=network-online.target
+Wants=network-online.target
+After=network-online.target mongodb.service arangodb3.service
 
 [Service]
 WorkingDirectory=/var/lib/mottainai
-ExecStart=/usr/bin/mottainai-server web --config /etc/mottainai/mottainai-server.yaml
+# Optional environment, e.g.:
+#   MOTTAINAI_SERVER_OPTS=--setup-admin-user
+#   MOTTAINAI_ADMIN_USER=... MOTTAINAI_ADMIN_EMAIL=...
+#   MOTTAINAI_ADMIN_PASS_FILE=... MOTTAINAI_ADMIN_PASS_KEY_FILE=...
+EnvironmentFile=-/etc/mottainai/mottainai-server.env
+ExecStart=/usr/bin/mottainai-server daemon --config /etc/mottainai/mottainai-server.yaml $MOTTAINAI_SERVER_OPTS
 User=mottainai-server
 Group=mottainai
 Restart=always
 RestartSec=3
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
 [Install]
 WantedBy=multi-user.target

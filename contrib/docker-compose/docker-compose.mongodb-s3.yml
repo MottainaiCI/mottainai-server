@@ -1,0 +1,56 @@
+# Mottainai Server with MongoDB as database and Silo (the maintained fork of MinIO) as S3 storage,
+# with a bucket per organization.
+version: '3'
+services:
+  mottainai:
+    image: "quay.io/mottainai/server"
+    environment:
+      - MOTTAINAI_WEB__LISTENADDRESS=0.0.0.0
+      - MOTTAINAI_WEB__ROOT_PATH=/var/lib/mottainai/
+      - MOTTAINAI_DB__ENGINE=mongodb
+      - MOTTAINAI_DB__MONGO_URI=mongodb://mongodb:27017
+      - MOTTAINAI_DB__DB_NAME=mottainai
+      - MOTTAINAI_STORAGE__TYPE=s3
+      # Build logs remain local
+      - MOTTAINAI_STORAGE__ARTEFACT_PATH=/srv/mottainai/web/artefact
+      - MOTTAINAI_STORAGE__S3__ENDPOINT=silo:9000
+      - MOTTAINAI_STORAGE__S3__BUCKET=mottainai
+      - MOTTAINAI_STORAGE__S3__USE_SSL=false
+      - MOTTAINAI_STORAGE__S3__PATH_STYLE=true
+      - MOTTAINAI_STORAGE__S3__CREATE_BUCKET=true
+      - MOTTAINAI_STORAGE__S3__BUCKET_PER_ORG=true
+      - MOTTAINAI_STORAGE__S3__BUCKET_PREFIX=mottainai-
+      - MOTTAINAI_STORAGE__S3__ACCESS_KEY=mottainai
+      - MOTTAINAI_STORAGE__S3__SECRET_KEY=change-me-please
+    ports:
+      - 0.0.0.0:4545:9090
+    depends_on:
+      - mongodb
+      - silo
+    command: ["web"]
+    restart: unless-stopped
+    volumes:
+      - mottainai-logs:/srv/mottainai/web/artefact
+
+  mongodb:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongodb-data:/data/db
+
+  silo:
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    restart: unless-stopped
+    environment:
+      - MINIO_ROOT_USER=mottainai
+      - MINIO_ROOT_PASSWORD=change-me-please
+    ports:
+      - 9001:9001
+    volumes:
+      - silo-data:/data
+
+volumes:
+  mottainai-logs:
+  mongodb-data:
+  silo-data:
