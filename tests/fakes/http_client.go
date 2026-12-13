@@ -2,16 +2,31 @@
 package fakes
 
 import (
+	archive "github.com/MottainaiCI/mottainai-server/pkg/archive"
+	nodes "github.com/MottainaiCI/mottainai-server/pkg/nodes"
+	tfspecs "github.com/geaaru/tar-formers/pkg/specs"
 	"io"
 	"sync"
 
+	"github.com/MottainaiCI/mottainai-server/pkg/api/schema"
 	"github.com/MottainaiCI/mottainai-server/pkg/client"
 	"github.com/MottainaiCI/mottainai-server/pkg/event"
-	"github.com/MottainaiCI/mottainai-server/routes/schema"
-	"github.com/mudler/anagent"
+	"github.com/MottainaiCI/mottainai-server/pkg/queues"
+	"github.com/MottainaiCI/mottainai-server/pkg/storagecrypt"
 )
 
 type FakeHttpClient struct {
+	setRefContextMutex       sync.RWMutex
+	setRefContextArgsForCall []client.RefContext
+
+	NodeSelfTasksStub        func(interface{}) error
+	nodeSelfTasksMutex       sync.RWMutex
+	nodeSelfTasksArgsForCall []struct {
+		arg1 interface{}
+	}
+	nodeSelfTasksReturns struct {
+		result1 error
+	}
 	AbortTaskStub        func()
 	abortTaskMutex       sync.RWMutex
 	abortTaskArgsForCall []struct {
@@ -54,18 +69,6 @@ type FakeHttpClient struct {
 		result1 event.APIResponse
 		result2 error
 	}
-	CreateNodeStub        func() (event.APIResponse, error)
-	createNodeMutex       sync.RWMutex
-	createNodeArgsForCall []struct {
-	}
-	createNodeReturns struct {
-		result1 event.APIResponse
-		result2 error
-	}
-	createNodeReturnsOnCall map[int]struct {
-		result1 event.APIResponse
-		result2 error
-	}
 	CreateTaskStub        func(map[string]interface{}) (event.APIResponse, error)
 	createTaskMutex       sync.RWMutex
 	createTaskArgsForCall []struct {
@@ -101,9 +104,9 @@ type FakeHttpClient struct {
 	DownloadArtefactsFromNamespaceStub        func(string, string, []string) error
 	downloadArtefactsFromNamespaceMutex       sync.RWMutex
 	downloadArtefactsFromNamespaceArgsForCall []struct {
-		arg1    string
-		arg2    string
-		filters []string
+		arg1 string
+		arg2 string
+		arg3 []string
 	}
 	downloadArtefactsFromNamespaceReturns struct {
 		result1 error
@@ -126,9 +129,9 @@ type FakeHttpClient struct {
 	DownloadArtefactsFromTaskStub        func(string, string, []string) error
 	downloadArtefactsFromTaskMutex       sync.RWMutex
 	downloadArtefactsFromTaskArgsForCall []struct {
-		arg1    string
-		arg2    string
-		filters []string
+		arg1 string
+		arg2 string
+		arg3 []string
 	}
 	downloadArtefactsFromTaskReturns struct {
 		result1 error
@@ -139,16 +142,31 @@ type FakeHttpClient struct {
 	DownloadArtefactsGenericStub        func(string, string, string, []string) error
 	downloadArtefactsGenericMutex       sync.RWMutex
 	downloadArtefactsGenericArgsForCall []struct {
-		arg1    string
-		arg2    string
-		arg3    string
-		filters []string
+		arg1 string
+		arg2 string
+		arg3 string
+		arg4 []string
 	}
 	downloadArtefactsGenericReturns struct {
 		result1 error
 	}
 	downloadArtefactsGenericReturnsOnCall map[int]struct {
 		result1 error
+	}
+	DownloadResourceStub        func(string, io.Writer, int64) (bool, error)
+	downloadResourceMutex       sync.RWMutex
+	downloadResourceArgsForCall []struct {
+		arg1 string
+		arg2 io.Writer
+		arg3 int64
+	}
+	downloadResourceReturns struct {
+		result1 bool
+		result2 error
+	}
+	downloadResourceReturnsOnCall map[int]struct {
+		result1 bool
+		result2 error
 	}
 	ErrorTaskStub        func()
 	errorTaskMutex       sync.RWMutex
@@ -173,9 +191,20 @@ type FakeHttpClient struct {
 	getBaseURLReturnsOnCall map[int]struct {
 		result1 string
 	}
-	GetTaskStub        func() ([]byte, error)
+	GetStorageKeyStub        func() *storagecrypt.Key
+	getStorageKeyMutex       sync.RWMutex
+	getStorageKeyArgsForCall []struct {
+	}
+	getStorageKeyReturns struct {
+		result1 *storagecrypt.Key
+	}
+	getStorageKeyReturnsOnCall map[int]struct {
+		result1 *storagecrypt.Key
+	}
+	GetTaskStub        func(string) ([]byte, error)
 	getTaskMutex       sync.RWMutex
 	getTaskArgsForCall []struct {
+		arg1 string
 	}
 	getTaskReturns struct {
 		result1 []byte
@@ -185,10 +214,10 @@ type FakeHttpClient struct {
 		result1 []byte
 		result2 error
 	}
-	HandleStub        func(schema.Request) error
+	HandleStub        func(*schema.Request) error
 	handleMutex       sync.RWMutex
 	handleArgsForCall []struct {
-		arg1 schema.Request
+		arg1 *schema.Request
 	}
 	handleReturns struct {
 		result1 error
@@ -196,10 +225,10 @@ type FakeHttpClient struct {
 	handleReturnsOnCall map[int]struct {
 		result1 error
 	}
-	HandleAPIResponseStub        func(schema.Request) (event.APIResponse, error)
+	HandleAPIResponseStub        func(*schema.Request) (event.APIResponse, error)
 	handleAPIResponseMutex       sync.RWMutex
 	handleAPIResponseArgsForCall []struct {
-		arg1 schema.Request
+		arg1 *schema.Request
 	}
 	handleAPIResponseReturns struct {
 		result1 event.APIResponse
@@ -209,10 +238,10 @@ type FakeHttpClient struct {
 		result1 event.APIResponse
 		result2 error
 	}
-	HandleRawStub        func(schema.Request, func(io.ReadCloser) error) error
+	HandleRawStub        func(*schema.Request, func(io.ReadCloser) error) error
 	handleRawMutex       sync.RWMutex
 	handleRawArgsForCall []struct {
-		arg1 schema.Request
+		arg1 *schema.Request
 		arg2 func(io.ReadCloser) error
 	}
 	handleRawReturns struct {
@@ -221,10 +250,10 @@ type FakeHttpClient struct {
 	handleRawReturnsOnCall map[int]struct {
 		result1 error
 	}
-	HandleUploadLargeFileStub        func(schema.Request, string, string, int) error
+	HandleUploadLargeFileStub        func(*schema.Request, string, string, int) error
 	handleUploadLargeFileMutex       sync.RWMutex
 	handleUploadLargeFileArgsForCall []struct {
-		arg1 schema.Request
+		arg1 *schema.Request
 		arg2 string
 		arg3 string
 		arg4 int
@@ -316,6 +345,20 @@ type FakeHttpClient struct {
 		result1 event.APIResponse
 		result2 error
 	}
+	NamespaceSyncStub        func(string, client.NamespaceSyncOptions) (client.NamespaceSyncReport, error)
+	namespaceSyncMutex       sync.RWMutex
+	namespaceSyncArgsForCall []struct {
+		arg1 string
+		arg2 client.NamespaceSyncOptions
+	}
+	namespaceSyncReturns struct {
+		result1 client.NamespaceSyncReport
+		result2 error
+	}
+	namespaceSyncReturnsOnCall map[int]struct {
+		result1 client.NamespaceSyncReport
+		result2 error
+	}
 	NamespaceTagStub        func(string, string) (event.APIResponse, error)
 	namespaceTagMutex       sync.RWMutex
 	namespaceTagArgsForCall []struct {
@@ -330,17 +373,92 @@ type FakeHttpClient struct {
 		result1 event.APIResponse
 		result2 error
 	}
-	NodesTaskStub        func(string, interface{}) error
-	nodesTaskMutex       sync.RWMutex
-	nodesTaskArgsForCall []struct {
+	NodeQueueAddTaskStub        func(string, string, string, string) (event.APIResponse, error)
+	nodeQueueAddTaskMutex       sync.RWMutex
+	nodeQueueAddTaskArgsForCall []struct {
 		arg1 string
-		arg2 interface{}
+		arg2 string
+		arg3 string
+		arg4 string
 	}
-	nodesTaskReturns struct {
-		result1 error
+	nodeQueueAddTaskReturns struct {
+		result1 event.APIResponse
+		result2 error
 	}
-	nodesTaskReturnsOnCall map[int]struct {
-		result1 error
+	nodeQueueAddTaskReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	NodeQueueCreateStub        func(string, string, map[string][]string) (event.APIResponse, error)
+	nodeQueueCreateMutex       sync.RWMutex
+	nodeQueueCreateArgsForCall []struct {
+		arg1 string
+		arg2 string
+		arg3 map[string][]string
+	}
+	nodeQueueCreateReturns struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	nodeQueueCreateReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	NodeQueueDelByIdStub        func(string) (event.APIResponse, error)
+	nodeQueueDelByIdMutex       sync.RWMutex
+	nodeQueueDelByIdArgsForCall []struct {
+		arg1 string
+	}
+	nodeQueueDelByIdReturns struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	nodeQueueDelByIdReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	NodeQueueDelTaskStub        func(string, string, string, string) (event.APIResponse, error)
+	nodeQueueDelTaskMutex       sync.RWMutex
+	nodeQueueDelTaskArgsForCall []struct {
+		arg1 string
+		arg2 string
+		arg3 string
+		arg4 string
+	}
+	nodeQueueDelTaskReturns struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	nodeQueueDelTaskReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	NodeQueueDeleteStub        func(string, string) (event.APIResponse, error)
+	nodeQueueDeleteMutex       sync.RWMutex
+	nodeQueueDeleteArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	nodeQueueDeleteReturns struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	nodeQueueDeleteReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	NodeQueueGetTasksStub        func(string) (queues.NodeQueues, error)
+	nodeQueueGetTasksMutex       sync.RWMutex
+	nodeQueueGetTasksArgsForCall []struct {
+		arg1 string
+	}
+	nodeQueueGetTasksReturns struct {
+		result1 queues.NodeQueues
+		result2 error
+	}
+	nodeQueueGetTasksReturnsOnCall map[int]struct {
+		result1 queues.NodeQueues
+		result2 error
 	}
 	PipelineCreateStub        func(map[string]interface{}) (event.APIResponse, error)
 	pipelineCreateMutex       sync.RWMutex
@@ -394,11 +512,97 @@ type FakeHttpClient struct {
 		result1 event.APIResponse
 		result2 error
 	}
-	RegisterNodeStub        func(string, string) (event.APIResponse, error)
+	QueueAddTaskInProgressStub        func(string, string) (event.APIResponse, error)
+	queueAddTaskInProgressMutex       sync.RWMutex
+	queueAddTaskInProgressArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	queueAddTaskInProgressReturns struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	queueAddTaskInProgressReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	QueueCreateStub        func(string, string) (event.APIResponse, error)
+	queueCreateMutex       sync.RWMutex
+	queueCreateArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	queueCreateReturns struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	queueCreateReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	QueueDelTaskInProgressStub        func(string, string) (event.APIResponse, error)
+	queueDelTaskInProgressMutex       sync.RWMutex
+	queueDelTaskInProgressArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	queueDelTaskInProgressReturns struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	queueDelTaskInProgressReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	QueueDelTaskInWaitingStub        func(string, string) (event.APIResponse, error)
+	queueDelTaskInWaitingMutex       sync.RWMutex
+	queueDelTaskInWaitingArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	queueDelTaskInWaitingReturns struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	queueDelTaskInWaitingReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	QueueDeleteStub        func(string) (event.APIResponse, error)
+	queueDeleteMutex       sync.RWMutex
+	queueDeleteArgsForCall []struct {
+		arg1 string
+	}
+	queueDeleteReturns struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	queueDeleteReturnsOnCall map[int]struct {
+		result1 event.APIResponse
+		result2 error
+	}
+	QueueGetQidStub        func(string) (string, error)
+	queueGetQidMutex       sync.RWMutex
+	queueGetQidArgsForCall []struct {
+		arg1 string
+	}
+	queueGetQidReturns struct {
+		result1 string
+		result2 error
+	}
+	queueGetQidReturnsOnCall map[int]struct {
+		result1 string
+		result2 error
+	}
+	RegisterNodeStub        func(string, string, bool, map[string]int, []string, int) (event.APIResponse, error)
 	registerNodeMutex       sync.RWMutex
 	registerNodeArgsForCall []struct {
 		arg1 string
 		arg2 string
+		arg3 bool
+		arg4 map[string]int
+		arg5 []string
+		arg6 int
 	}
 	registerNodeReturns struct {
 		result1 event.APIResponse
@@ -469,15 +673,35 @@ type FakeHttpClient struct {
 	setActiveReportArgsForCall []struct {
 		arg1 bool
 	}
-	SetAgentStub        func(*anagent.Anagent)
-	setAgentMutex       sync.RWMutex
-	setAgentArgsForCall []struct {
-		arg1 *anagent.Anagent
+	SetLoggerStub        func(func(string))
+	setLoggerMutex       sync.RWMutex
+	setLoggerArgsForCall []struct {
+		arg1 func(string)
+	}
+	SetProgressStub        func(client.ProgressFactory)
+	setProgressMutex       sync.RWMutex
+	setProgressArgsForCall []struct {
+		arg1 client.ProgressFactory
 	}
 	SetBaseURLStub        func(string)
 	setBaseURLMutex       sync.RWMutex
 	setBaseURLArgsForCall []struct {
 		arg1 string
+	}
+	SetBasicPasswordStub        func(string)
+	setBasicPasswordMutex       sync.RWMutex
+	setBasicPasswordArgsForCall []struct {
+		arg1 string
+	}
+	SetBasicUsernameStub        func(string)
+	setBasicUsernameMutex       sync.RWMutex
+	setBasicUsernameArgsForCall []struct {
+		arg1 string
+	}
+	SetStorageKeyStub        func(*storagecrypt.Key)
+	setStorageKeyMutex       sync.RWMutex
+	setStorageKeyArgsForCall []struct {
+		arg1 *storagecrypt.Key
 	}
 	SetTaskFieldStub        func(string, string) (event.APIResponse, error)
 	setTaskFieldMutex       sync.RWMutex
@@ -606,6 +830,19 @@ type FakeHttpClient struct {
 		result1 event.APIResponse
 		result2 error
 	}
+	StatsDailyStub        func(string, string, interface{}) error
+	statsDailyMutex       sync.RWMutex
+	statsDailyArgsForCall []struct {
+		arg1 string
+		arg2 string
+		arg3 interface{}
+	}
+	statsDailyReturns struct {
+		result1 error
+	}
+	statsDailyReturnsOnCall map[int]struct {
+		result1 error
+	}
 	StopTaskStub        func(string) (event.APIResponse, error)
 	stopTaskMutex       sync.RWMutex
 	stopTaskArgsForCall []struct {
@@ -731,6 +968,19 @@ type FakeHttpClient struct {
 	}
 	taskLogArtefactReturnsOnCall map[int]struct {
 		result1 []byte
+		result2 error
+	}
+	TaskStorageKeyStub        func(string) (*storagecrypt.Key, error)
+	taskStorageKeyMutex       sync.RWMutex
+	taskStorageKeyArgsForCall []struct {
+		arg1 string
+	}
+	taskStorageKeyReturns struct {
+		result1 *storagecrypt.Key
+		result2 error
+	}
+	taskStorageKeyReturnsOnCall map[int]struct {
+		result1 *storagecrypt.Key
 		result2 error
 	}
 	TaskStreamStub        func(string, string) ([]byte, error)
@@ -1204,61 +1454,6 @@ func (fake *FakeHttpClient) CloneTaskReturnsOnCall(i int, result1 event.APIRespo
 	}{result1, result2}
 }
 
-func (fake *FakeHttpClient) CreateNode() (event.APIResponse, error) {
-	fake.createNodeMutex.Lock()
-	ret, specificReturn := fake.createNodeReturnsOnCall[len(fake.createNodeArgsForCall)]
-	fake.createNodeArgsForCall = append(fake.createNodeArgsForCall, struct {
-	}{})
-	fake.recordInvocation("CreateNode", []interface{}{})
-	fake.createNodeMutex.Unlock()
-	if fake.CreateNodeStub != nil {
-		return fake.CreateNodeStub()
-	}
-	if specificReturn {
-		return ret.result1, ret.result2
-	}
-	fakeReturns := fake.createNodeReturns
-	return fakeReturns.result1, fakeReturns.result2
-}
-
-func (fake *FakeHttpClient) CreateNodeCallCount() int {
-	fake.createNodeMutex.RLock()
-	defer fake.createNodeMutex.RUnlock()
-	return len(fake.createNodeArgsForCall)
-}
-
-func (fake *FakeHttpClient) CreateNodeCalls(stub func() (event.APIResponse, error)) {
-	fake.createNodeMutex.Lock()
-	defer fake.createNodeMutex.Unlock()
-	fake.CreateNodeStub = stub
-}
-
-func (fake *FakeHttpClient) CreateNodeReturns(result1 event.APIResponse, result2 error) {
-	fake.createNodeMutex.Lock()
-	defer fake.createNodeMutex.Unlock()
-	fake.CreateNodeStub = nil
-	fake.createNodeReturns = struct {
-		result1 event.APIResponse
-		result2 error
-	}{result1, result2}
-}
-
-func (fake *FakeHttpClient) CreateNodeReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
-	fake.createNodeMutex.Lock()
-	defer fake.createNodeMutex.Unlock()
-	fake.CreateNodeStub = nil
-	if fake.createNodeReturnsOnCall == nil {
-		fake.createNodeReturnsOnCall = make(map[int]struct {
-			result1 event.APIResponse
-			result2 error
-		})
-	}
-	fake.createNodeReturnsOnCall[i] = struct {
-		result1 event.APIResponse
-		result2 error
-	}{result1, result2}
-}
-
 func (fake *FakeHttpClient) CreateTask(arg1 map[string]interface{}) (event.APIResponse, error) {
 	fake.createTaskMutex.Lock()
 	ret, specificReturn := fake.createTaskReturnsOnCall[len(fake.createTaskArgsForCall)]
@@ -1417,18 +1612,18 @@ func (fake *FakeHttpClient) DownloadReturnsOnCall(i int, result1 bool, result2 e
 	}{result1, result2}
 }
 
-func (fake *FakeHttpClient) DownloadArtefactsFromNamespace(arg1 string, arg2 string, filters []string) error {
+func (fake *FakeHttpClient) DownloadArtefactsFromNamespace(arg1 string, arg2 string, arg3 []string) error {
 	fake.downloadArtefactsFromNamespaceMutex.Lock()
 	ret, specificReturn := fake.downloadArtefactsFromNamespaceReturnsOnCall[len(fake.downloadArtefactsFromNamespaceArgsForCall)]
 	fake.downloadArtefactsFromNamespaceArgsForCall = append(fake.downloadArtefactsFromNamespaceArgsForCall, struct {
-		arg1    string
-		arg2    string
-		filters []string
-	}{arg1, arg2, filters})
-	fake.recordInvocation("DownloadArtefactsFromNamespace", []interface{}{arg1, arg2, filters})
+		arg1 string
+		arg2 string
+		arg3 []string
+	}{arg1, arg2, arg3})
+	fake.recordInvocation("DownloadArtefactsFromNamespace", []interface{}{arg1, arg2, arg3})
 	fake.downloadArtefactsFromNamespaceMutex.Unlock()
 	if fake.DownloadArtefactsFromNamespaceStub != nil {
-		return fake.DownloadArtefactsFromNamespaceStub(arg1, arg2, filters)
+		return fake.DownloadArtefactsFromNamespaceStub(arg1, arg2, arg3)
 	}
 	if specificReturn {
 		return ret.result1
@@ -1453,7 +1648,7 @@ func (fake *FakeHttpClient) DownloadArtefactsFromNamespaceArgsForCall(i int) (st
 	fake.downloadArtefactsFromNamespaceMutex.RLock()
 	defer fake.downloadArtefactsFromNamespaceMutex.RUnlock()
 	argsForCall := fake.downloadArtefactsFromNamespaceArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2, argsForCall.filters
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *FakeHttpClient) DownloadArtefactsFromNamespaceReturns(result1 error) {
@@ -1540,18 +1735,18 @@ func (fake *FakeHttpClient) DownloadArtefactsFromStorageReturnsOnCall(i int, res
 	}{result1}
 }
 
-func (fake *FakeHttpClient) DownloadArtefactsFromTask(arg1 string, arg2 string, filters []string) error {
+func (fake *FakeHttpClient) DownloadArtefactsFromTask(arg1 string, arg2 string, arg3 []string) error {
 	fake.downloadArtefactsFromTaskMutex.Lock()
 	ret, specificReturn := fake.downloadArtefactsFromTaskReturnsOnCall[len(fake.downloadArtefactsFromTaskArgsForCall)]
 	fake.downloadArtefactsFromTaskArgsForCall = append(fake.downloadArtefactsFromTaskArgsForCall, struct {
-		arg1    string
-		arg2    string
-		filters []string
-	}{arg1, arg2, filters})
-	fake.recordInvocation("DownloadArtefactsFromTask", []interface{}{arg1, arg2, filters})
+		arg1 string
+		arg2 string
+		arg3 []string
+	}{arg1, arg2, arg3})
+	fake.recordInvocation("DownloadArtefactsFromTask", []interface{}{arg1, arg2, arg3})
 	fake.downloadArtefactsFromTaskMutex.Unlock()
 	if fake.DownloadArtefactsFromTaskStub != nil {
-		return fake.DownloadArtefactsFromTaskStub(arg1, arg2, filters)
+		return fake.DownloadArtefactsFromTaskStub(arg1, arg2, arg3)
 	}
 	if specificReturn {
 		return ret.result1
@@ -1576,7 +1771,7 @@ func (fake *FakeHttpClient) DownloadArtefactsFromTaskArgsForCall(i int) (string,
 	fake.downloadArtefactsFromTaskMutex.RLock()
 	defer fake.downloadArtefactsFromTaskMutex.RUnlock()
 	argsForCall := fake.downloadArtefactsFromTaskArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2, argsForCall.filters
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
 }
 
 func (fake *FakeHttpClient) DownloadArtefactsFromTaskReturns(result1 error) {
@@ -1602,19 +1797,19 @@ func (fake *FakeHttpClient) DownloadArtefactsFromTaskReturnsOnCall(i int, result
 	}{result1}
 }
 
-func (fake *FakeHttpClient) DownloadArtefactsGeneric(arg1 string, arg2 string, arg3 string, filters []string) error {
+func (fake *FakeHttpClient) DownloadArtefactsGeneric(arg1 string, arg2 string, arg3 string, arg4 []string) error {
 	fake.downloadArtefactsGenericMutex.Lock()
 	ret, specificReturn := fake.downloadArtefactsGenericReturnsOnCall[len(fake.downloadArtefactsGenericArgsForCall)]
 	fake.downloadArtefactsGenericArgsForCall = append(fake.downloadArtefactsGenericArgsForCall, struct {
-		arg1    string
-		arg2    string
-		arg3    string
-		filters []string
-	}{arg1, arg2, arg3, filters})
-	fake.recordInvocation("DownloadArtefactsGeneric", []interface{}{arg1, arg2, arg3, filters})
+		arg1 string
+		arg2 string
+		arg3 string
+		arg4 []string
+	}{arg1, arg2, arg3, arg4})
+	fake.recordInvocation("DownloadArtefactsGeneric", []interface{}{arg1, arg2, arg3, arg4})
 	fake.downloadArtefactsGenericMutex.Unlock()
 	if fake.DownloadArtefactsGenericStub != nil {
-		return fake.DownloadArtefactsGenericStub(arg1, arg2, arg3, filters)
+		return fake.DownloadArtefactsGenericStub(arg1, arg2, arg3, arg4)
 	}
 	if specificReturn {
 		return ret.result1
@@ -1639,7 +1834,7 @@ func (fake *FakeHttpClient) DownloadArtefactsGenericArgsForCall(i int) (string, 
 	fake.downloadArtefactsGenericMutex.RLock()
 	defer fake.downloadArtefactsGenericMutex.RUnlock()
 	argsForCall := fake.downloadArtefactsGenericArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.filters
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
 }
 
 func (fake *FakeHttpClient) DownloadArtefactsGenericReturns(result1 error) {
@@ -1663,6 +1858,71 @@ func (fake *FakeHttpClient) DownloadArtefactsGenericReturnsOnCall(i int, result1
 	fake.downloadArtefactsGenericReturnsOnCall[i] = struct {
 		result1 error
 	}{result1}
+}
+
+func (fake *FakeHttpClient) DownloadResource(arg1 string, arg2 io.Writer, arg3 int64) (bool, error) {
+	fake.downloadResourceMutex.Lock()
+	ret, specificReturn := fake.downloadResourceReturnsOnCall[len(fake.downloadResourceArgsForCall)]
+	fake.downloadResourceArgsForCall = append(fake.downloadResourceArgsForCall, struct {
+		arg1 string
+		arg2 io.Writer
+		arg3 int64
+	}{arg1, arg2, arg3})
+	fake.recordInvocation("DownloadResource", []interface{}{arg1, arg2, arg3})
+	fake.downloadResourceMutex.Unlock()
+	if fake.DownloadResourceStub != nil {
+		return fake.DownloadResourceStub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.downloadResourceReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) DownloadResourceCallCount() int {
+	fake.downloadResourceMutex.RLock()
+	defer fake.downloadResourceMutex.RUnlock()
+	return len(fake.downloadResourceArgsForCall)
+}
+
+func (fake *FakeHttpClient) DownloadResourceCalls(stub func(string, io.Writer, int64) (bool, error)) {
+	fake.downloadResourceMutex.Lock()
+	defer fake.downloadResourceMutex.Unlock()
+	fake.DownloadResourceStub = stub
+}
+
+func (fake *FakeHttpClient) DownloadResourceArgsForCall(i int) (string, io.Writer, int64) {
+	fake.downloadResourceMutex.RLock()
+	defer fake.downloadResourceMutex.RUnlock()
+	argsForCall := fake.downloadResourceArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeHttpClient) DownloadResourceReturns(result1 bool, result2 error) {
+	fake.downloadResourceMutex.Lock()
+	defer fake.downloadResourceMutex.Unlock()
+	fake.DownloadResourceStub = nil
+	fake.downloadResourceReturns = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) DownloadResourceReturnsOnCall(i int, result1 bool, result2 error) {
+	fake.downloadResourceMutex.Lock()
+	defer fake.downloadResourceMutex.Unlock()
+	fake.DownloadResourceStub = nil
+	if fake.downloadResourceReturnsOnCall == nil {
+		fake.downloadResourceReturnsOnCall = make(map[int]struct {
+			result1 bool
+			result2 error
+		})
+	}
+	fake.downloadResourceReturnsOnCall[i] = struct {
+		result1 bool
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *FakeHttpClient) ErrorTask() {
@@ -1794,15 +2054,68 @@ func (fake *FakeHttpClient) GetBaseURLReturnsOnCall(i int, result1 string) {
 	}{result1}
 }
 
-func (fake *FakeHttpClient) GetTask() ([]byte, error) {
+func (fake *FakeHttpClient) GetStorageKey() *storagecrypt.Key {
+	fake.getStorageKeyMutex.Lock()
+	ret, specificReturn := fake.getStorageKeyReturnsOnCall[len(fake.getStorageKeyArgsForCall)]
+	fake.getStorageKeyArgsForCall = append(fake.getStorageKeyArgsForCall, struct {
+	}{})
+	fake.recordInvocation("GetStorageKey", []interface{}{})
+	fake.getStorageKeyMutex.Unlock()
+	if fake.GetStorageKeyStub != nil {
+		return fake.GetStorageKeyStub()
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	fakeReturns := fake.getStorageKeyReturns
+	return fakeReturns.result1
+}
+
+func (fake *FakeHttpClient) GetStorageKeyCallCount() int {
+	fake.getStorageKeyMutex.RLock()
+	defer fake.getStorageKeyMutex.RUnlock()
+	return len(fake.getStorageKeyArgsForCall)
+}
+
+func (fake *FakeHttpClient) GetStorageKeyCalls(stub func() *storagecrypt.Key) {
+	fake.getStorageKeyMutex.Lock()
+	defer fake.getStorageKeyMutex.Unlock()
+	fake.GetStorageKeyStub = stub
+}
+
+func (fake *FakeHttpClient) GetStorageKeyReturns(result1 *storagecrypt.Key) {
+	fake.getStorageKeyMutex.Lock()
+	defer fake.getStorageKeyMutex.Unlock()
+	fake.GetStorageKeyStub = nil
+	fake.getStorageKeyReturns = struct {
+		result1 *storagecrypt.Key
+	}{result1}
+}
+
+func (fake *FakeHttpClient) GetStorageKeyReturnsOnCall(i int, result1 *storagecrypt.Key) {
+	fake.getStorageKeyMutex.Lock()
+	defer fake.getStorageKeyMutex.Unlock()
+	fake.GetStorageKeyStub = nil
+	if fake.getStorageKeyReturnsOnCall == nil {
+		fake.getStorageKeyReturnsOnCall = make(map[int]struct {
+			result1 *storagecrypt.Key
+		})
+	}
+	fake.getStorageKeyReturnsOnCall[i] = struct {
+		result1 *storagecrypt.Key
+	}{result1}
+}
+
+func (fake *FakeHttpClient) GetTask(arg1 string) ([]byte, error) {
 	fake.getTaskMutex.Lock()
 	ret, specificReturn := fake.getTaskReturnsOnCall[len(fake.getTaskArgsForCall)]
 	fake.getTaskArgsForCall = append(fake.getTaskArgsForCall, struct {
-	}{})
-	fake.recordInvocation("GetTask", []interface{}{})
+		arg1 string
+	}{arg1})
+	fake.recordInvocation("GetTask", []interface{}{arg1})
 	fake.getTaskMutex.Unlock()
 	if fake.GetTaskStub != nil {
-		return fake.GetTaskStub()
+		return fake.GetTaskStub(arg1)
 	}
 	if specificReturn {
 		return ret.result1, ret.result2
@@ -1817,10 +2130,17 @@ func (fake *FakeHttpClient) GetTaskCallCount() int {
 	return len(fake.getTaskArgsForCall)
 }
 
-func (fake *FakeHttpClient) GetTaskCalls(stub func() ([]byte, error)) {
+func (fake *FakeHttpClient) GetTaskCalls(stub func(string) ([]byte, error)) {
 	fake.getTaskMutex.Lock()
 	defer fake.getTaskMutex.Unlock()
 	fake.GetTaskStub = stub
+}
+
+func (fake *FakeHttpClient) GetTaskArgsForCall(i int) string {
+	fake.getTaskMutex.RLock()
+	defer fake.getTaskMutex.RUnlock()
+	argsForCall := fake.getTaskArgsForCall[i]
+	return argsForCall.arg1
 }
 
 func (fake *FakeHttpClient) GetTaskReturns(result1 []byte, result2 error) {
@@ -1849,11 +2169,11 @@ func (fake *FakeHttpClient) GetTaskReturnsOnCall(i int, result1 []byte, result2 
 	}{result1, result2}
 }
 
-func (fake *FakeHttpClient) Handle(arg1 schema.Request) error {
+func (fake *FakeHttpClient) Handle(arg1 *schema.Request) error {
 	fake.handleMutex.Lock()
 	ret, specificReturn := fake.handleReturnsOnCall[len(fake.handleArgsForCall)]
 	fake.handleArgsForCall = append(fake.handleArgsForCall, struct {
-		arg1 schema.Request
+		arg1 *schema.Request
 	}{arg1})
 	fake.recordInvocation("Handle", []interface{}{arg1})
 	fake.handleMutex.Unlock()
@@ -1873,13 +2193,13 @@ func (fake *FakeHttpClient) HandleCallCount() int {
 	return len(fake.handleArgsForCall)
 }
 
-func (fake *FakeHttpClient) HandleCalls(stub func(schema.Request) error) {
+func (fake *FakeHttpClient) HandleCalls(stub func(*schema.Request) error) {
 	fake.handleMutex.Lock()
 	defer fake.handleMutex.Unlock()
 	fake.HandleStub = stub
 }
 
-func (fake *FakeHttpClient) HandleArgsForCall(i int) schema.Request {
+func (fake *FakeHttpClient) HandleArgsForCall(i int) *schema.Request {
 	fake.handleMutex.RLock()
 	defer fake.handleMutex.RUnlock()
 	argsForCall := fake.handleArgsForCall[i]
@@ -1909,11 +2229,11 @@ func (fake *FakeHttpClient) HandleReturnsOnCall(i int, result1 error) {
 	}{result1}
 }
 
-func (fake *FakeHttpClient) HandleAPIResponse(arg1 schema.Request) (event.APIResponse, error) {
+func (fake *FakeHttpClient) HandleAPIResponse(arg1 *schema.Request) (event.APIResponse, error) {
 	fake.handleAPIResponseMutex.Lock()
 	ret, specificReturn := fake.handleAPIResponseReturnsOnCall[len(fake.handleAPIResponseArgsForCall)]
 	fake.handleAPIResponseArgsForCall = append(fake.handleAPIResponseArgsForCall, struct {
-		arg1 schema.Request
+		arg1 *schema.Request
 	}{arg1})
 	fake.recordInvocation("HandleAPIResponse", []interface{}{arg1})
 	fake.handleAPIResponseMutex.Unlock()
@@ -1933,13 +2253,13 @@ func (fake *FakeHttpClient) HandleAPIResponseCallCount() int {
 	return len(fake.handleAPIResponseArgsForCall)
 }
 
-func (fake *FakeHttpClient) HandleAPIResponseCalls(stub func(schema.Request) (event.APIResponse, error)) {
+func (fake *FakeHttpClient) HandleAPIResponseCalls(stub func(*schema.Request) (event.APIResponse, error)) {
 	fake.handleAPIResponseMutex.Lock()
 	defer fake.handleAPIResponseMutex.Unlock()
 	fake.HandleAPIResponseStub = stub
 }
 
-func (fake *FakeHttpClient) HandleAPIResponseArgsForCall(i int) schema.Request {
+func (fake *FakeHttpClient) HandleAPIResponseArgsForCall(i int) *schema.Request {
 	fake.handleAPIResponseMutex.RLock()
 	defer fake.handleAPIResponseMutex.RUnlock()
 	argsForCall := fake.handleAPIResponseArgsForCall[i]
@@ -1972,11 +2292,11 @@ func (fake *FakeHttpClient) HandleAPIResponseReturnsOnCall(i int, result1 event.
 	}{result1, result2}
 }
 
-func (fake *FakeHttpClient) HandleRaw(arg1 schema.Request, arg2 func(io.ReadCloser) error) error {
+func (fake *FakeHttpClient) HandleRaw(arg1 *schema.Request, arg2 func(io.ReadCloser) error) error {
 	fake.handleRawMutex.Lock()
 	ret, specificReturn := fake.handleRawReturnsOnCall[len(fake.handleRawArgsForCall)]
 	fake.handleRawArgsForCall = append(fake.handleRawArgsForCall, struct {
-		arg1 schema.Request
+		arg1 *schema.Request
 		arg2 func(io.ReadCloser) error
 	}{arg1, arg2})
 	fake.recordInvocation("HandleRaw", []interface{}{arg1, arg2})
@@ -1997,13 +2317,13 @@ func (fake *FakeHttpClient) HandleRawCallCount() int {
 	return len(fake.handleRawArgsForCall)
 }
 
-func (fake *FakeHttpClient) HandleRawCalls(stub func(schema.Request, func(io.ReadCloser) error) error) {
+func (fake *FakeHttpClient) HandleRawCalls(stub func(*schema.Request, func(io.ReadCloser) error) error) {
 	fake.handleRawMutex.Lock()
 	defer fake.handleRawMutex.Unlock()
 	fake.HandleRawStub = stub
 }
 
-func (fake *FakeHttpClient) HandleRawArgsForCall(i int) (schema.Request, func(io.ReadCloser) error) {
+func (fake *FakeHttpClient) HandleRawArgsForCall(i int) (*schema.Request, func(io.ReadCloser) error) {
 	fake.handleRawMutex.RLock()
 	defer fake.handleRawMutex.RUnlock()
 	argsForCall := fake.handleRawArgsForCall[i]
@@ -2033,11 +2353,11 @@ func (fake *FakeHttpClient) HandleRawReturnsOnCall(i int, result1 error) {
 	}{result1}
 }
 
-func (fake *FakeHttpClient) HandleUploadLargeFile(arg1 schema.Request, arg2 string, arg3 string, arg4 int) error {
+func (fake *FakeHttpClient) HandleUploadLargeFile(arg1 *schema.Request, arg2 string, arg3 string, arg4 int) error {
 	fake.handleUploadLargeFileMutex.Lock()
 	ret, specificReturn := fake.handleUploadLargeFileReturnsOnCall[len(fake.handleUploadLargeFileArgsForCall)]
 	fake.handleUploadLargeFileArgsForCall = append(fake.handleUploadLargeFileArgsForCall, struct {
-		arg1 schema.Request
+		arg1 *schema.Request
 		arg2 string
 		arg3 string
 		arg4 int
@@ -2060,13 +2380,13 @@ func (fake *FakeHttpClient) HandleUploadLargeFileCallCount() int {
 	return len(fake.handleUploadLargeFileArgsForCall)
 }
 
-func (fake *FakeHttpClient) HandleUploadLargeFileCalls(stub func(schema.Request, string, string, int) error) {
+func (fake *FakeHttpClient) HandleUploadLargeFileCalls(stub func(*schema.Request, string, string, int) error) {
 	fake.handleUploadLargeFileMutex.Lock()
 	defer fake.handleUploadLargeFileMutex.Unlock()
 	fake.HandleUploadLargeFileStub = stub
 }
 
-func (fake *FakeHttpClient) HandleUploadLargeFileArgsForCall(i int) (schema.Request, string, string, int) {
+func (fake *FakeHttpClient) HandleUploadLargeFileArgsForCall(i int) (*schema.Request, string, string, int) {
 	fake.handleUploadLargeFileMutex.RLock()
 	defer fake.handleUploadLargeFileMutex.RUnlock()
 	argsForCall := fake.handleUploadLargeFileArgsForCall[i]
@@ -2477,6 +2797,70 @@ func (fake *FakeHttpClient) NamespaceRemovePathReturnsOnCall(i int, result1 even
 	}{result1, result2}
 }
 
+func (fake *FakeHttpClient) NamespaceSync(arg1 string, arg2 client.NamespaceSyncOptions) (client.NamespaceSyncReport, error) {
+	fake.namespaceSyncMutex.Lock()
+	ret, specificReturn := fake.namespaceSyncReturnsOnCall[len(fake.namespaceSyncArgsForCall)]
+	fake.namespaceSyncArgsForCall = append(fake.namespaceSyncArgsForCall, struct {
+		arg1 string
+		arg2 client.NamespaceSyncOptions
+	}{arg1, arg2})
+	fake.recordInvocation("NamespaceSync", []interface{}{arg1, arg2})
+	fake.namespaceSyncMutex.Unlock()
+	if fake.NamespaceSyncStub != nil {
+		return fake.NamespaceSyncStub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.namespaceSyncReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) NamespaceSyncCallCount() int {
+	fake.namespaceSyncMutex.RLock()
+	defer fake.namespaceSyncMutex.RUnlock()
+	return len(fake.namespaceSyncArgsForCall)
+}
+
+func (fake *FakeHttpClient) NamespaceSyncCalls(stub func(string, client.NamespaceSyncOptions) (client.NamespaceSyncReport, error)) {
+	fake.namespaceSyncMutex.Lock()
+	defer fake.namespaceSyncMutex.Unlock()
+	fake.NamespaceSyncStub = stub
+}
+
+func (fake *FakeHttpClient) NamespaceSyncArgsForCall(i int) (string, client.NamespaceSyncOptions) {
+	fake.namespaceSyncMutex.RLock()
+	defer fake.namespaceSyncMutex.RUnlock()
+	argsForCall := fake.namespaceSyncArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *FakeHttpClient) NamespaceSyncReturns(result1 client.NamespaceSyncReport, result2 error) {
+	fake.namespaceSyncMutex.Lock()
+	defer fake.namespaceSyncMutex.Unlock()
+	fake.NamespaceSyncStub = nil
+	fake.namespaceSyncReturns = struct {
+		result1 client.NamespaceSyncReport
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NamespaceSyncReturnsOnCall(i int, result1 client.NamespaceSyncReport, result2 error) {
+	fake.namespaceSyncMutex.Lock()
+	defer fake.namespaceSyncMutex.Unlock()
+	fake.NamespaceSyncStub = nil
+	if fake.namespaceSyncReturnsOnCall == nil {
+		fake.namespaceSyncReturnsOnCall = make(map[int]struct {
+			result1 client.NamespaceSyncReport
+			result2 error
+		})
+	}
+	fake.namespaceSyncReturnsOnCall[i] = struct {
+		result1 client.NamespaceSyncReport
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *FakeHttpClient) NamespaceTag(arg1 string, arg2 string) (event.APIResponse, error) {
 	fake.namespaceTagMutex.Lock()
 	ret, specificReturn := fake.namespaceTagReturnsOnCall[len(fake.namespaceTagArgsForCall)]
@@ -2541,65 +2925,419 @@ func (fake *FakeHttpClient) NamespaceTagReturnsOnCall(i int, result1 event.APIRe
 	}{result1, result2}
 }
 
-func (fake *FakeHttpClient) NodesTask(arg1 string, arg2 interface{}) error {
-	fake.nodesTaskMutex.Lock()
-	ret, specificReturn := fake.nodesTaskReturnsOnCall[len(fake.nodesTaskArgsForCall)]
-	fake.nodesTaskArgsForCall = append(fake.nodesTaskArgsForCall, struct {
+func (fake *FakeHttpClient) NodeQueueAddTask(arg1 string, arg2 string, arg3 string, arg4 string) (event.APIResponse, error) {
+	fake.nodeQueueAddTaskMutex.Lock()
+	ret, specificReturn := fake.nodeQueueAddTaskReturnsOnCall[len(fake.nodeQueueAddTaskArgsForCall)]
+	fake.nodeQueueAddTaskArgsForCall = append(fake.nodeQueueAddTaskArgsForCall, struct {
 		arg1 string
-		arg2 interface{}
-	}{arg1, arg2})
-	fake.recordInvocation("NodesTask", []interface{}{arg1, arg2})
-	fake.nodesTaskMutex.Unlock()
-	if fake.NodesTaskStub != nil {
-		return fake.NodesTaskStub(arg1, arg2)
+		arg2 string
+		arg3 string
+		arg4 string
+	}{arg1, arg2, arg3, arg4})
+	fake.recordInvocation("NodeQueueAddTask", []interface{}{arg1, arg2, arg3, arg4})
+	fake.nodeQueueAddTaskMutex.Unlock()
+	if fake.NodeQueueAddTaskStub != nil {
+		return fake.NodeQueueAddTaskStub(arg1, arg2, arg3, arg4)
 	}
 	if specificReturn {
-		return ret.result1
+		return ret.result1, ret.result2
 	}
-	fakeReturns := fake.nodesTaskReturns
-	return fakeReturns.result1
+	fakeReturns := fake.nodeQueueAddTaskReturns
+	return fakeReturns.result1, fakeReturns.result2
 }
 
-func (fake *FakeHttpClient) NodesTaskCallCount() int {
-	fake.nodesTaskMutex.RLock()
-	defer fake.nodesTaskMutex.RUnlock()
-	return len(fake.nodesTaskArgsForCall)
+func (fake *FakeHttpClient) NodeQueueAddTaskCallCount() int {
+	fake.nodeQueueAddTaskMutex.RLock()
+	defer fake.nodeQueueAddTaskMutex.RUnlock()
+	return len(fake.nodeQueueAddTaskArgsForCall)
 }
 
-func (fake *FakeHttpClient) NodesTaskCalls(stub func(string, interface{}) error) {
-	fake.nodesTaskMutex.Lock()
-	defer fake.nodesTaskMutex.Unlock()
-	fake.NodesTaskStub = stub
+func (fake *FakeHttpClient) NodeQueueAddTaskCalls(stub func(string, string, string, string) (event.APIResponse, error)) {
+	fake.nodeQueueAddTaskMutex.Lock()
+	defer fake.nodeQueueAddTaskMutex.Unlock()
+	fake.NodeQueueAddTaskStub = stub
 }
 
-func (fake *FakeHttpClient) NodesTaskArgsForCall(i int) (string, interface{}) {
-	fake.nodesTaskMutex.RLock()
-	defer fake.nodesTaskMutex.RUnlock()
-	argsForCall := fake.nodesTaskArgsForCall[i]
+func (fake *FakeHttpClient) NodeQueueAddTaskArgsForCall(i int) (string, string, string, string) {
+	fake.nodeQueueAddTaskMutex.RLock()
+	defer fake.nodeQueueAddTaskMutex.RUnlock()
+	argsForCall := fake.nodeQueueAddTaskArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+}
+
+func (fake *FakeHttpClient) NodeQueueAddTaskReturns(result1 event.APIResponse, result2 error) {
+	fake.nodeQueueAddTaskMutex.Lock()
+	defer fake.nodeQueueAddTaskMutex.Unlock()
+	fake.NodeQueueAddTaskStub = nil
+	fake.nodeQueueAddTaskReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueAddTaskReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.nodeQueueAddTaskMutex.Lock()
+	defer fake.nodeQueueAddTaskMutex.Unlock()
+	fake.NodeQueueAddTaskStub = nil
+	if fake.nodeQueueAddTaskReturnsOnCall == nil {
+		fake.nodeQueueAddTaskReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.nodeQueueAddTaskReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueCreate(arg1 string, arg2 string, arg3 map[string][]string) (event.APIResponse, error) {
+	fake.nodeQueueCreateMutex.Lock()
+	ret, specificReturn := fake.nodeQueueCreateReturnsOnCall[len(fake.nodeQueueCreateArgsForCall)]
+	fake.nodeQueueCreateArgsForCall = append(fake.nodeQueueCreateArgsForCall, struct {
+		arg1 string
+		arg2 string
+		arg3 map[string][]string
+	}{arg1, arg2, arg3})
+	fake.recordInvocation("NodeQueueCreate", []interface{}{arg1, arg2, arg3})
+	fake.nodeQueueCreateMutex.Unlock()
+	if fake.NodeQueueCreateStub != nil {
+		return fake.NodeQueueCreateStub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.nodeQueueCreateReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) NodeQueueCreateCallCount() int {
+	fake.nodeQueueCreateMutex.RLock()
+	defer fake.nodeQueueCreateMutex.RUnlock()
+	return len(fake.nodeQueueCreateArgsForCall)
+}
+
+func (fake *FakeHttpClient) NodeQueueCreateCalls(stub func(string, string, map[string][]string) (event.APIResponse, error)) {
+	fake.nodeQueueCreateMutex.Lock()
+	defer fake.nodeQueueCreateMutex.Unlock()
+	fake.NodeQueueCreateStub = stub
+}
+
+func (fake *FakeHttpClient) NodeQueueCreateArgsForCall(i int) (string, string, map[string][]string) {
+	fake.nodeQueueCreateMutex.RLock()
+	defer fake.nodeQueueCreateMutex.RUnlock()
+	argsForCall := fake.nodeQueueCreateArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeHttpClient) NodeQueueCreateReturns(result1 event.APIResponse, result2 error) {
+	fake.nodeQueueCreateMutex.Lock()
+	defer fake.nodeQueueCreateMutex.Unlock()
+	fake.NodeQueueCreateStub = nil
+	fake.nodeQueueCreateReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueCreateReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.nodeQueueCreateMutex.Lock()
+	defer fake.nodeQueueCreateMutex.Unlock()
+	fake.NodeQueueCreateStub = nil
+	if fake.nodeQueueCreateReturnsOnCall == nil {
+		fake.nodeQueueCreateReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.nodeQueueCreateReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueDelById(arg1 string) (event.APIResponse, error) {
+	fake.nodeQueueDelByIdMutex.Lock()
+	ret, specificReturn := fake.nodeQueueDelByIdReturnsOnCall[len(fake.nodeQueueDelByIdArgsForCall)]
+	fake.nodeQueueDelByIdArgsForCall = append(fake.nodeQueueDelByIdArgsForCall, struct {
+		arg1 string
+	}{arg1})
+	fake.recordInvocation("NodeQueueDelById", []interface{}{arg1})
+	fake.nodeQueueDelByIdMutex.Unlock()
+	if fake.NodeQueueDelByIdStub != nil {
+		return fake.NodeQueueDelByIdStub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.nodeQueueDelByIdReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) NodeQueueDelByIdCallCount() int {
+	fake.nodeQueueDelByIdMutex.RLock()
+	defer fake.nodeQueueDelByIdMutex.RUnlock()
+	return len(fake.nodeQueueDelByIdArgsForCall)
+}
+
+func (fake *FakeHttpClient) NodeQueueDelByIdCalls(stub func(string) (event.APIResponse, error)) {
+	fake.nodeQueueDelByIdMutex.Lock()
+	defer fake.nodeQueueDelByIdMutex.Unlock()
+	fake.NodeQueueDelByIdStub = stub
+}
+
+func (fake *FakeHttpClient) NodeQueueDelByIdArgsForCall(i int) string {
+	fake.nodeQueueDelByIdMutex.RLock()
+	defer fake.nodeQueueDelByIdMutex.RUnlock()
+	argsForCall := fake.nodeQueueDelByIdArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeHttpClient) NodeQueueDelByIdReturns(result1 event.APIResponse, result2 error) {
+	fake.nodeQueueDelByIdMutex.Lock()
+	defer fake.nodeQueueDelByIdMutex.Unlock()
+	fake.NodeQueueDelByIdStub = nil
+	fake.nodeQueueDelByIdReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueDelByIdReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.nodeQueueDelByIdMutex.Lock()
+	defer fake.nodeQueueDelByIdMutex.Unlock()
+	fake.NodeQueueDelByIdStub = nil
+	if fake.nodeQueueDelByIdReturnsOnCall == nil {
+		fake.nodeQueueDelByIdReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.nodeQueueDelByIdReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueDelTask(arg1 string, arg2 string, arg3 string, arg4 string) (event.APIResponse, error) {
+	fake.nodeQueueDelTaskMutex.Lock()
+	ret, specificReturn := fake.nodeQueueDelTaskReturnsOnCall[len(fake.nodeQueueDelTaskArgsForCall)]
+	fake.nodeQueueDelTaskArgsForCall = append(fake.nodeQueueDelTaskArgsForCall, struct {
+		arg1 string
+		arg2 string
+		arg3 string
+		arg4 string
+	}{arg1, arg2, arg3, arg4})
+	fake.recordInvocation("NodeQueueDelTask", []interface{}{arg1, arg2, arg3, arg4})
+	fake.nodeQueueDelTaskMutex.Unlock()
+	if fake.NodeQueueDelTaskStub != nil {
+		return fake.NodeQueueDelTaskStub(arg1, arg2, arg3, arg4)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.nodeQueueDelTaskReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) NodeQueueDelTaskCallCount() int {
+	fake.nodeQueueDelTaskMutex.RLock()
+	defer fake.nodeQueueDelTaskMutex.RUnlock()
+	return len(fake.nodeQueueDelTaskArgsForCall)
+}
+
+func (fake *FakeHttpClient) NodeQueueDelTaskCalls(stub func(string, string, string, string) (event.APIResponse, error)) {
+	fake.nodeQueueDelTaskMutex.Lock()
+	defer fake.nodeQueueDelTaskMutex.Unlock()
+	fake.NodeQueueDelTaskStub = stub
+}
+
+func (fake *FakeHttpClient) NodeQueueDelTaskArgsForCall(i int) (string, string, string, string) {
+	fake.nodeQueueDelTaskMutex.RLock()
+	defer fake.nodeQueueDelTaskMutex.RUnlock()
+	argsForCall := fake.nodeQueueDelTaskArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4
+}
+
+func (fake *FakeHttpClient) NodeQueueDelTaskReturns(result1 event.APIResponse, result2 error) {
+	fake.nodeQueueDelTaskMutex.Lock()
+	defer fake.nodeQueueDelTaskMutex.Unlock()
+	fake.NodeQueueDelTaskStub = nil
+	fake.nodeQueueDelTaskReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueDelTaskReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.nodeQueueDelTaskMutex.Lock()
+	defer fake.nodeQueueDelTaskMutex.Unlock()
+	fake.NodeQueueDelTaskStub = nil
+	if fake.nodeQueueDelTaskReturnsOnCall == nil {
+		fake.nodeQueueDelTaskReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.nodeQueueDelTaskReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueDelete(arg1 string, arg2 string) (event.APIResponse, error) {
+	fake.nodeQueueDeleteMutex.Lock()
+	ret, specificReturn := fake.nodeQueueDeleteReturnsOnCall[len(fake.nodeQueueDeleteArgsForCall)]
+	fake.nodeQueueDeleteArgsForCall = append(fake.nodeQueueDeleteArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	fake.recordInvocation("NodeQueueDelete", []interface{}{arg1, arg2})
+	fake.nodeQueueDeleteMutex.Unlock()
+	if fake.NodeQueueDeleteStub != nil {
+		return fake.NodeQueueDeleteStub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.nodeQueueDeleteReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) NodeQueueDeleteCallCount() int {
+	fake.nodeQueueDeleteMutex.RLock()
+	defer fake.nodeQueueDeleteMutex.RUnlock()
+	return len(fake.nodeQueueDeleteArgsForCall)
+}
+
+func (fake *FakeHttpClient) NodeQueueDeleteCalls(stub func(string, string) (event.APIResponse, error)) {
+	fake.nodeQueueDeleteMutex.Lock()
+	defer fake.nodeQueueDeleteMutex.Unlock()
+	fake.NodeQueueDeleteStub = stub
+}
+
+func (fake *FakeHttpClient) NodeQueueDeleteArgsForCall(i int) (string, string) {
+	fake.nodeQueueDeleteMutex.RLock()
+	defer fake.nodeQueueDeleteMutex.RUnlock()
+	argsForCall := fake.nodeQueueDeleteArgsForCall[i]
 	return argsForCall.arg1, argsForCall.arg2
 }
 
-func (fake *FakeHttpClient) NodesTaskReturns(result1 error) {
-	fake.nodesTaskMutex.Lock()
-	defer fake.nodesTaskMutex.Unlock()
-	fake.NodesTaskStub = nil
-	fake.nodesTaskReturns = struct {
+func (fake *FakeHttpClient) NodeQueueDeleteReturns(result1 event.APIResponse, result2 error) {
+	fake.nodeQueueDeleteMutex.Lock()
+	defer fake.nodeQueueDeleteMutex.Unlock()
+	fake.NodeQueueDeleteStub = nil
+	fake.nodeQueueDeleteReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueDeleteReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.nodeQueueDeleteMutex.Lock()
+	defer fake.nodeQueueDeleteMutex.Unlock()
+	fake.NodeQueueDeleteStub = nil
+	if fake.nodeQueueDeleteReturnsOnCall == nil {
+		fake.nodeQueueDeleteReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.nodeQueueDeleteReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeSelfTasks(arg1 interface{}) error {
+	fake.nodeSelfTasksMutex.Lock()
+	fake.nodeSelfTasksArgsForCall = append(fake.nodeSelfTasksArgsForCall, struct {
+		arg1 interface{}
+	}{arg1})
+	fake.recordInvocation("NodeSelfTasks", []interface{}{arg1})
+	fake.nodeSelfTasksMutex.Unlock()
+	if fake.NodeSelfTasksStub != nil {
+		return fake.NodeSelfTasksStub(arg1)
+	}
+	return fake.nodeSelfTasksReturns.result1
+}
+
+func (fake *FakeHttpClient) NodeSelfTasksCallCount() int {
+	fake.nodeSelfTasksMutex.RLock()
+	defer fake.nodeSelfTasksMutex.RUnlock()
+	return len(fake.nodeSelfTasksArgsForCall)
+}
+
+func (fake *FakeHttpClient) NodeSelfTasksReturns(result1 error) {
+	fake.nodeSelfTasksMutex.Lock()
+	defer fake.nodeSelfTasksMutex.Unlock()
+	fake.NodeSelfTasksStub = nil
+	fake.nodeSelfTasksReturns = struct {
 		result1 error
 	}{result1}
 }
 
-func (fake *FakeHttpClient) NodesTaskReturnsOnCall(i int, result1 error) {
-	fake.nodesTaskMutex.Lock()
-	defer fake.nodesTaskMutex.Unlock()
-	fake.NodesTaskStub = nil
-	if fake.nodesTaskReturnsOnCall == nil {
-		fake.nodesTaskReturnsOnCall = make(map[int]struct {
-			result1 error
+func (fake *FakeHttpClient) NodeQueueGetTasks(arg1 string) (queues.NodeQueues, error) {
+	fake.nodeQueueGetTasksMutex.Lock()
+	ret, specificReturn := fake.nodeQueueGetTasksReturnsOnCall[len(fake.nodeQueueGetTasksArgsForCall)]
+	fake.nodeQueueGetTasksArgsForCall = append(fake.nodeQueueGetTasksArgsForCall, struct {
+		arg1 string
+	}{arg1})
+	fake.recordInvocation("NodeQueueGetTasks", []interface{}{arg1})
+	fake.nodeQueueGetTasksMutex.Unlock()
+	if fake.NodeQueueGetTasksStub != nil {
+		return fake.NodeQueueGetTasksStub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.nodeQueueGetTasksReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) NodeQueueGetTasksCallCount() int {
+	fake.nodeQueueGetTasksMutex.RLock()
+	defer fake.nodeQueueGetTasksMutex.RUnlock()
+	return len(fake.nodeQueueGetTasksArgsForCall)
+}
+
+func (fake *FakeHttpClient) NodeQueueGetTasksCalls(stub func(string) (queues.NodeQueues, error)) {
+	fake.nodeQueueGetTasksMutex.Lock()
+	defer fake.nodeQueueGetTasksMutex.Unlock()
+	fake.NodeQueueGetTasksStub = stub
+}
+
+func (fake *FakeHttpClient) NodeQueueGetTasksArgsForCall(i int) string {
+	fake.nodeQueueGetTasksMutex.RLock()
+	defer fake.nodeQueueGetTasksMutex.RUnlock()
+	argsForCall := fake.nodeQueueGetTasksArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeHttpClient) NodeQueueGetTasksReturns(result1 queues.NodeQueues, result2 error) {
+	fake.nodeQueueGetTasksMutex.Lock()
+	defer fake.nodeQueueGetTasksMutex.Unlock()
+	fake.NodeQueueGetTasksStub = nil
+	fake.nodeQueueGetTasksReturns = struct {
+		result1 queues.NodeQueues
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) NodeQueueGetTasksReturnsOnCall(i int, result1 queues.NodeQueues, result2 error) {
+	fake.nodeQueueGetTasksMutex.Lock()
+	defer fake.nodeQueueGetTasksMutex.Unlock()
+	fake.NodeQueueGetTasksStub = nil
+	if fake.nodeQueueGetTasksReturnsOnCall == nil {
+		fake.nodeQueueGetTasksReturnsOnCall = make(map[int]struct {
+			result1 queues.NodeQueues
+			result2 error
 		})
 	}
-	fake.nodesTaskReturnsOnCall[i] = struct {
-		result1 error
-	}{result1}
+	fake.nodeQueueGetTasksReturnsOnCall[i] = struct {
+		result1 queues.NodeQueues
+		result2 error
+	}{result1, result2}
 }
 
 func (fake *FakeHttpClient) PipelineCreate(arg1 map[string]interface{}) (event.APIResponse, error) {
@@ -2854,17 +3592,403 @@ func (fake *FakeHttpClient) PlanDeleteReturnsOnCall(i int, result1 event.APIResp
 	}{result1, result2}
 }
 
-func (fake *FakeHttpClient) RegisterNode(arg1 string, arg2 string) (event.APIResponse, error) {
+func (fake *FakeHttpClient) QueueAddTaskInProgress(arg1 string, arg2 string) (event.APIResponse, error) {
+	fake.queueAddTaskInProgressMutex.Lock()
+	ret, specificReturn := fake.queueAddTaskInProgressReturnsOnCall[len(fake.queueAddTaskInProgressArgsForCall)]
+	fake.queueAddTaskInProgressArgsForCall = append(fake.queueAddTaskInProgressArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	fake.recordInvocation("QueueAddTaskInProgress", []interface{}{arg1, arg2})
+	fake.queueAddTaskInProgressMutex.Unlock()
+	if fake.QueueAddTaskInProgressStub != nil {
+		return fake.QueueAddTaskInProgressStub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.queueAddTaskInProgressReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) QueueAddTaskInProgressCallCount() int {
+	fake.queueAddTaskInProgressMutex.RLock()
+	defer fake.queueAddTaskInProgressMutex.RUnlock()
+	return len(fake.queueAddTaskInProgressArgsForCall)
+}
+
+func (fake *FakeHttpClient) QueueAddTaskInProgressCalls(stub func(string, string) (event.APIResponse, error)) {
+	fake.queueAddTaskInProgressMutex.Lock()
+	defer fake.queueAddTaskInProgressMutex.Unlock()
+	fake.QueueAddTaskInProgressStub = stub
+}
+
+func (fake *FakeHttpClient) QueueAddTaskInProgressArgsForCall(i int) (string, string) {
+	fake.queueAddTaskInProgressMutex.RLock()
+	defer fake.queueAddTaskInProgressMutex.RUnlock()
+	argsForCall := fake.queueAddTaskInProgressArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *FakeHttpClient) QueueAddTaskInProgressReturns(result1 event.APIResponse, result2 error) {
+	fake.queueAddTaskInProgressMutex.Lock()
+	defer fake.queueAddTaskInProgressMutex.Unlock()
+	fake.QueueAddTaskInProgressStub = nil
+	fake.queueAddTaskInProgressReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueAddTaskInProgressReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.queueAddTaskInProgressMutex.Lock()
+	defer fake.queueAddTaskInProgressMutex.Unlock()
+	fake.QueueAddTaskInProgressStub = nil
+	if fake.queueAddTaskInProgressReturnsOnCall == nil {
+		fake.queueAddTaskInProgressReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.queueAddTaskInProgressReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueCreate(arg1 string, arg2 string) (event.APIResponse, error) {
+	fake.queueCreateMutex.Lock()
+	ret, specificReturn := fake.queueCreateReturnsOnCall[len(fake.queueCreateArgsForCall)]
+	fake.queueCreateArgsForCall = append(fake.queueCreateArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	fake.recordInvocation("QueueCreate", []interface{}{arg1, arg2})
+	fake.queueCreateMutex.Unlock()
+	if fake.QueueCreateStub != nil {
+		return fake.QueueCreateStub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.queueCreateReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) QueueCreateCallCount() int {
+	fake.queueCreateMutex.RLock()
+	defer fake.queueCreateMutex.RUnlock()
+	return len(fake.queueCreateArgsForCall)
+}
+
+func (fake *FakeHttpClient) QueueCreateCalls(stub func(string, string) (event.APIResponse, error)) {
+	fake.queueCreateMutex.Lock()
+	defer fake.queueCreateMutex.Unlock()
+	fake.QueueCreateStub = stub
+}
+
+func (fake *FakeHttpClient) QueueCreateArgsForCall(i int) (string, string) {
+	fake.queueCreateMutex.RLock()
+	defer fake.queueCreateMutex.RUnlock()
+	argsForCall := fake.queueCreateArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *FakeHttpClient) QueueCreateReturns(result1 event.APIResponse, result2 error) {
+	fake.queueCreateMutex.Lock()
+	defer fake.queueCreateMutex.Unlock()
+	fake.QueueCreateStub = nil
+	fake.queueCreateReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueCreateReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.queueCreateMutex.Lock()
+	defer fake.queueCreateMutex.Unlock()
+	fake.QueueCreateStub = nil
+	if fake.queueCreateReturnsOnCall == nil {
+		fake.queueCreateReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.queueCreateReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInProgress(arg1 string, arg2 string) (event.APIResponse, error) {
+	fake.queueDelTaskInProgressMutex.Lock()
+	ret, specificReturn := fake.queueDelTaskInProgressReturnsOnCall[len(fake.queueDelTaskInProgressArgsForCall)]
+	fake.queueDelTaskInProgressArgsForCall = append(fake.queueDelTaskInProgressArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	fake.recordInvocation("QueueDelTaskInProgress", []interface{}{arg1, arg2})
+	fake.queueDelTaskInProgressMutex.Unlock()
+	if fake.QueueDelTaskInProgressStub != nil {
+		return fake.QueueDelTaskInProgressStub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.queueDelTaskInProgressReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInProgressCallCount() int {
+	fake.queueDelTaskInProgressMutex.RLock()
+	defer fake.queueDelTaskInProgressMutex.RUnlock()
+	return len(fake.queueDelTaskInProgressArgsForCall)
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInProgressCalls(stub func(string, string) (event.APIResponse, error)) {
+	fake.queueDelTaskInProgressMutex.Lock()
+	defer fake.queueDelTaskInProgressMutex.Unlock()
+	fake.QueueDelTaskInProgressStub = stub
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInProgressArgsForCall(i int) (string, string) {
+	fake.queueDelTaskInProgressMutex.RLock()
+	defer fake.queueDelTaskInProgressMutex.RUnlock()
+	argsForCall := fake.queueDelTaskInProgressArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInProgressReturns(result1 event.APIResponse, result2 error) {
+	fake.queueDelTaskInProgressMutex.Lock()
+	defer fake.queueDelTaskInProgressMutex.Unlock()
+	fake.QueueDelTaskInProgressStub = nil
+	fake.queueDelTaskInProgressReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInProgressReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.queueDelTaskInProgressMutex.Lock()
+	defer fake.queueDelTaskInProgressMutex.Unlock()
+	fake.QueueDelTaskInProgressStub = nil
+	if fake.queueDelTaskInProgressReturnsOnCall == nil {
+		fake.queueDelTaskInProgressReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.queueDelTaskInProgressReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInWaiting(arg1 string, arg2 string) (event.APIResponse, error) {
+	fake.queueDelTaskInWaitingMutex.Lock()
+	ret, specificReturn := fake.queueDelTaskInWaitingReturnsOnCall[len(fake.queueDelTaskInWaitingArgsForCall)]
+	fake.queueDelTaskInWaitingArgsForCall = append(fake.queueDelTaskInWaitingArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	fake.recordInvocation("QueueDelTaskInWaiting", []interface{}{arg1, arg2})
+	fake.queueDelTaskInWaitingMutex.Unlock()
+	if fake.QueueDelTaskInWaitingStub != nil {
+		return fake.QueueDelTaskInWaitingStub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.queueDelTaskInWaitingReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInWaitingCallCount() int {
+	fake.queueDelTaskInWaitingMutex.RLock()
+	defer fake.queueDelTaskInWaitingMutex.RUnlock()
+	return len(fake.queueDelTaskInWaitingArgsForCall)
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInWaitingCalls(stub func(string, string) (event.APIResponse, error)) {
+	fake.queueDelTaskInWaitingMutex.Lock()
+	defer fake.queueDelTaskInWaitingMutex.Unlock()
+	fake.QueueDelTaskInWaitingStub = stub
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInWaitingArgsForCall(i int) (string, string) {
+	fake.queueDelTaskInWaitingMutex.RLock()
+	defer fake.queueDelTaskInWaitingMutex.RUnlock()
+	argsForCall := fake.queueDelTaskInWaitingArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInWaitingReturns(result1 event.APIResponse, result2 error) {
+	fake.queueDelTaskInWaitingMutex.Lock()
+	defer fake.queueDelTaskInWaitingMutex.Unlock()
+	fake.QueueDelTaskInWaitingStub = nil
+	fake.queueDelTaskInWaitingReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueDelTaskInWaitingReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.queueDelTaskInWaitingMutex.Lock()
+	defer fake.queueDelTaskInWaitingMutex.Unlock()
+	fake.QueueDelTaskInWaitingStub = nil
+	if fake.queueDelTaskInWaitingReturnsOnCall == nil {
+		fake.queueDelTaskInWaitingReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.queueDelTaskInWaitingReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueDelete(arg1 string) (event.APIResponse, error) {
+	fake.queueDeleteMutex.Lock()
+	ret, specificReturn := fake.queueDeleteReturnsOnCall[len(fake.queueDeleteArgsForCall)]
+	fake.queueDeleteArgsForCall = append(fake.queueDeleteArgsForCall, struct {
+		arg1 string
+	}{arg1})
+	fake.recordInvocation("QueueDelete", []interface{}{arg1})
+	fake.queueDeleteMutex.Unlock()
+	if fake.QueueDeleteStub != nil {
+		return fake.QueueDeleteStub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.queueDeleteReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) QueueDeleteCallCount() int {
+	fake.queueDeleteMutex.RLock()
+	defer fake.queueDeleteMutex.RUnlock()
+	return len(fake.queueDeleteArgsForCall)
+}
+
+func (fake *FakeHttpClient) QueueDeleteCalls(stub func(string) (event.APIResponse, error)) {
+	fake.queueDeleteMutex.Lock()
+	defer fake.queueDeleteMutex.Unlock()
+	fake.QueueDeleteStub = stub
+}
+
+func (fake *FakeHttpClient) QueueDeleteArgsForCall(i int) string {
+	fake.queueDeleteMutex.RLock()
+	defer fake.queueDeleteMutex.RUnlock()
+	argsForCall := fake.queueDeleteArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeHttpClient) QueueDeleteReturns(result1 event.APIResponse, result2 error) {
+	fake.queueDeleteMutex.Lock()
+	defer fake.queueDeleteMutex.Unlock()
+	fake.QueueDeleteStub = nil
+	fake.queueDeleteReturns = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueDeleteReturnsOnCall(i int, result1 event.APIResponse, result2 error) {
+	fake.queueDeleteMutex.Lock()
+	defer fake.queueDeleteMutex.Unlock()
+	fake.QueueDeleteStub = nil
+	if fake.queueDeleteReturnsOnCall == nil {
+		fake.queueDeleteReturnsOnCall = make(map[int]struct {
+			result1 event.APIResponse
+			result2 error
+		})
+	}
+	fake.queueDeleteReturnsOnCall[i] = struct {
+		result1 event.APIResponse
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueGetQid(arg1 string) (string, error) {
+	fake.queueGetQidMutex.Lock()
+	ret, specificReturn := fake.queueGetQidReturnsOnCall[len(fake.queueGetQidArgsForCall)]
+	fake.queueGetQidArgsForCall = append(fake.queueGetQidArgsForCall, struct {
+		arg1 string
+	}{arg1})
+	fake.recordInvocation("QueueGetQid", []interface{}{arg1})
+	fake.queueGetQidMutex.Unlock()
+	if fake.QueueGetQidStub != nil {
+		return fake.QueueGetQidStub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.queueGetQidReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) QueueGetQidCallCount() int {
+	fake.queueGetQidMutex.RLock()
+	defer fake.queueGetQidMutex.RUnlock()
+	return len(fake.queueGetQidArgsForCall)
+}
+
+func (fake *FakeHttpClient) QueueGetQidCalls(stub func(string) (string, error)) {
+	fake.queueGetQidMutex.Lock()
+	defer fake.queueGetQidMutex.Unlock()
+	fake.QueueGetQidStub = stub
+}
+
+func (fake *FakeHttpClient) QueueGetQidArgsForCall(i int) string {
+	fake.queueGetQidMutex.RLock()
+	defer fake.queueGetQidMutex.RUnlock()
+	argsForCall := fake.queueGetQidArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeHttpClient) QueueGetQidReturns(result1 string, result2 error) {
+	fake.queueGetQidMutex.Lock()
+	defer fake.queueGetQidMutex.Unlock()
+	fake.QueueGetQidStub = nil
+	fake.queueGetQidReturns = struct {
+		result1 string
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) QueueGetQidReturnsOnCall(i int, result1 string, result2 error) {
+	fake.queueGetQidMutex.Lock()
+	defer fake.queueGetQidMutex.Unlock()
+	fake.QueueGetQidStub = nil
+	if fake.queueGetQidReturnsOnCall == nil {
+		fake.queueGetQidReturnsOnCall = make(map[int]struct {
+			result1 string
+			result2 error
+		})
+	}
+	fake.queueGetQidReturnsOnCall[i] = struct {
+		result1 string
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) RegisterNode(arg1 string, arg2 string, arg3 bool, arg4 map[string]int, arg5 []string, arg6 int, _ ...nodes.Remote) (event.APIResponse, error) {
 	fake.registerNodeMutex.Lock()
 	ret, specificReturn := fake.registerNodeReturnsOnCall[len(fake.registerNodeArgsForCall)]
 	fake.registerNodeArgsForCall = append(fake.registerNodeArgsForCall, struct {
 		arg1 string
 		arg2 string
-	}{arg1, arg2})
-	fake.recordInvocation("RegisterNode", []interface{}{arg1, arg2})
+		arg3 bool
+		arg4 map[string]int
+		arg5 []string
+		arg6 int
+	}{arg1, arg2, arg3, arg4, arg5, arg6})
+	fake.recordInvocation("RegisterNode", []interface{}{arg1, arg2, arg3, arg4, arg5, arg6})
 	fake.registerNodeMutex.Unlock()
 	if fake.RegisterNodeStub != nil {
-		return fake.RegisterNodeStub(arg1, arg2)
+		return fake.RegisterNodeStub(arg1, arg2, arg3, arg4, arg5, arg6)
 	}
 	if specificReturn {
 		return ret.result1, ret.result2
@@ -2879,17 +4003,17 @@ func (fake *FakeHttpClient) RegisterNodeCallCount() int {
 	return len(fake.registerNodeArgsForCall)
 }
 
-func (fake *FakeHttpClient) RegisterNodeCalls(stub func(string, string) (event.APIResponse, error)) {
+func (fake *FakeHttpClient) RegisterNodeCalls(stub func(string, string, bool, map[string]int, []string, int) (event.APIResponse, error)) {
 	fake.registerNodeMutex.Lock()
 	defer fake.registerNodeMutex.Unlock()
 	fake.RegisterNodeStub = stub
 }
 
-func (fake *FakeHttpClient) RegisterNodeArgsForCall(i int) (string, string) {
+func (fake *FakeHttpClient) RegisterNodeArgsForCall(i int) (string, string, bool, map[string]int, []string, int) {
 	fake.registerNodeMutex.RLock()
 	defer fake.registerNodeMutex.RUnlock()
 	argsForCall := fake.registerNodeArgsForCall[i]
-	return argsForCall.arg1, argsForCall.arg2
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3, argsForCall.arg4, argsForCall.arg5, argsForCall.arg6
 }
 
 func (fake *FakeHttpClient) RegisterNodeReturns(result1 event.APIResponse, result2 error) {
@@ -3224,34 +4348,65 @@ func (fake *FakeHttpClient) SetActiveReportArgsForCall(i int) bool {
 	return argsForCall.arg1
 }
 
-func (fake *FakeHttpClient) SetAgent(arg1 *anagent.Anagent) {
-	fake.setAgentMutex.Lock()
-	fake.setAgentArgsForCall = append(fake.setAgentArgsForCall, struct {
-		arg1 *anagent.Anagent
+func (fake *FakeHttpClient) SetLogger(arg1 func(string)) {
+	fake.setLoggerMutex.Lock()
+	fake.setLoggerArgsForCall = append(fake.setLoggerArgsForCall, struct {
+		arg1 func(string)
 	}{arg1})
-	fake.recordInvocation("SetAgent", []interface{}{arg1})
-	fake.setAgentMutex.Unlock()
-	if fake.SetAgentStub != nil {
-		fake.SetAgentStub(arg1)
+	fake.recordInvocation("SetLogger", []interface{}{arg1})
+	fake.setLoggerMutex.Unlock()
+	if fake.SetLoggerStub != nil {
+		fake.SetLoggerStub(arg1)
 	}
 }
 
-func (fake *FakeHttpClient) SetAgentCallCount() int {
-	fake.setAgentMutex.RLock()
-	defer fake.setAgentMutex.RUnlock()
-	return len(fake.setAgentArgsForCall)
+func (fake *FakeHttpClient) SetLoggerCallCount() int {
+	fake.setLoggerMutex.RLock()
+	defer fake.setLoggerMutex.RUnlock()
+	return len(fake.setLoggerArgsForCall)
 }
 
-func (fake *FakeHttpClient) SetAgentCalls(stub func(*anagent.Anagent)) {
-	fake.setAgentMutex.Lock()
-	defer fake.setAgentMutex.Unlock()
-	fake.SetAgentStub = stub
+func (fake *FakeHttpClient) SetLoggerCalls(stub func(func(string))) {
+	fake.setLoggerMutex.Lock()
+	defer fake.setLoggerMutex.Unlock()
+	fake.SetLoggerStub = stub
 }
 
-func (fake *FakeHttpClient) SetAgentArgsForCall(i int) *anagent.Anagent {
-	fake.setAgentMutex.RLock()
-	defer fake.setAgentMutex.RUnlock()
-	argsForCall := fake.setAgentArgsForCall[i]
+func (fake *FakeHttpClient) SetLoggerArgsForCall(i int) func(string) {
+	fake.setLoggerMutex.RLock()
+	defer fake.setLoggerMutex.RUnlock()
+	argsForCall := fake.setLoggerArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeHttpClient) SetProgress(arg1 client.ProgressFactory) {
+	fake.setProgressMutex.Lock()
+	fake.setProgressArgsForCall = append(fake.setProgressArgsForCall, struct {
+		arg1 client.ProgressFactory
+	}{arg1})
+	fake.recordInvocation("SetProgress", []interface{}{arg1})
+	fake.setProgressMutex.Unlock()
+	if fake.SetProgressStub != nil {
+		fake.SetProgressStub(arg1)
+	}
+}
+
+func (fake *FakeHttpClient) SetProgressCallCount() int {
+	fake.setProgressMutex.RLock()
+	defer fake.setProgressMutex.RUnlock()
+	return len(fake.setProgressArgsForCall)
+}
+
+func (fake *FakeHttpClient) SetProgressCalls(stub func(client.ProgressFactory)) {
+	fake.setProgressMutex.Lock()
+	defer fake.setProgressMutex.Unlock()
+	fake.SetProgressStub = stub
+}
+
+func (fake *FakeHttpClient) SetProgressArgsForCall(i int) client.ProgressFactory {
+	fake.setProgressMutex.RLock()
+	defer fake.setProgressMutex.RUnlock()
+	argsForCall := fake.setProgressArgsForCall[i]
 	return argsForCall.arg1
 }
 
@@ -3283,6 +4438,99 @@ func (fake *FakeHttpClient) SetBaseURLArgsForCall(i int) string {
 	fake.setBaseURLMutex.RLock()
 	defer fake.setBaseURLMutex.RUnlock()
 	argsForCall := fake.setBaseURLArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeHttpClient) SetBasicPassword(arg1 string) {
+	fake.setBasicPasswordMutex.Lock()
+	fake.setBasicPasswordArgsForCall = append(fake.setBasicPasswordArgsForCall, struct {
+		arg1 string
+	}{arg1})
+	fake.recordInvocation("SetBasicPassword", []interface{}{arg1})
+	fake.setBasicPasswordMutex.Unlock()
+	if fake.SetBasicPasswordStub != nil {
+		fake.SetBasicPasswordStub(arg1)
+	}
+}
+
+func (fake *FakeHttpClient) SetBasicPasswordCallCount() int {
+	fake.setBasicPasswordMutex.RLock()
+	defer fake.setBasicPasswordMutex.RUnlock()
+	return len(fake.setBasicPasswordArgsForCall)
+}
+
+func (fake *FakeHttpClient) SetBasicPasswordCalls(stub func(string)) {
+	fake.setBasicPasswordMutex.Lock()
+	defer fake.setBasicPasswordMutex.Unlock()
+	fake.SetBasicPasswordStub = stub
+}
+
+func (fake *FakeHttpClient) SetBasicPasswordArgsForCall(i int) string {
+	fake.setBasicPasswordMutex.RLock()
+	defer fake.setBasicPasswordMutex.RUnlock()
+	argsForCall := fake.setBasicPasswordArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeHttpClient) SetBasicUsername(arg1 string) {
+	fake.setBasicUsernameMutex.Lock()
+	fake.setBasicUsernameArgsForCall = append(fake.setBasicUsernameArgsForCall, struct {
+		arg1 string
+	}{arg1})
+	fake.recordInvocation("SetBasicUsername", []interface{}{arg1})
+	fake.setBasicUsernameMutex.Unlock()
+	if fake.SetBasicUsernameStub != nil {
+		fake.SetBasicUsernameStub(arg1)
+	}
+}
+
+func (fake *FakeHttpClient) SetBasicUsernameCallCount() int {
+	fake.setBasicUsernameMutex.RLock()
+	defer fake.setBasicUsernameMutex.RUnlock()
+	return len(fake.setBasicUsernameArgsForCall)
+}
+
+func (fake *FakeHttpClient) SetBasicUsernameCalls(stub func(string)) {
+	fake.setBasicUsernameMutex.Lock()
+	defer fake.setBasicUsernameMutex.Unlock()
+	fake.SetBasicUsernameStub = stub
+}
+
+func (fake *FakeHttpClient) SetBasicUsernameArgsForCall(i int) string {
+	fake.setBasicUsernameMutex.RLock()
+	defer fake.setBasicUsernameMutex.RUnlock()
+	argsForCall := fake.setBasicUsernameArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeHttpClient) SetStorageKey(arg1 *storagecrypt.Key) {
+	fake.setStorageKeyMutex.Lock()
+	fake.setStorageKeyArgsForCall = append(fake.setStorageKeyArgsForCall, struct {
+		arg1 *storagecrypt.Key
+	}{arg1})
+	fake.recordInvocation("SetStorageKey", []interface{}{arg1})
+	fake.setStorageKeyMutex.Unlock()
+	if fake.SetStorageKeyStub != nil {
+		fake.SetStorageKeyStub(arg1)
+	}
+}
+
+func (fake *FakeHttpClient) SetStorageKeyCallCount() int {
+	fake.setStorageKeyMutex.RLock()
+	defer fake.setStorageKeyMutex.RUnlock()
+	return len(fake.setStorageKeyArgsForCall)
+}
+
+func (fake *FakeHttpClient) SetStorageKeyCalls(stub func(*storagecrypt.Key)) {
+	fake.setStorageKeyMutex.Lock()
+	defer fake.setStorageKeyMutex.Unlock()
+	fake.SetStorageKeyStub = stub
+}
+
+func (fake *FakeHttpClient) SetStorageKeyArgsForCall(i int) *storagecrypt.Key {
+	fake.setStorageKeyMutex.RLock()
+	defer fake.setStorageKeyMutex.RUnlock()
+	argsForCall := fake.setStorageKeyArgsForCall[i]
 	return argsForCall.arg1
 }
 
@@ -3908,6 +5156,68 @@ func (fake *FakeHttpClient) StartTaskReturnsOnCall(i int, result1 event.APIRespo
 	}{result1, result2}
 }
 
+func (fake *FakeHttpClient) StatsDaily(arg1 string, arg2 string, arg3 interface{}) error {
+	fake.statsDailyMutex.Lock()
+	ret, specificReturn := fake.statsDailyReturnsOnCall[len(fake.statsDailyArgsForCall)]
+	fake.statsDailyArgsForCall = append(fake.statsDailyArgsForCall, struct {
+		arg1 string
+		arg2 string
+		arg3 interface{}
+	}{arg1, arg2, arg3})
+	fake.recordInvocation("StatsDaily", []interface{}{arg1, arg2, arg3})
+	fake.statsDailyMutex.Unlock()
+	if fake.StatsDailyStub != nil {
+		return fake.StatsDailyStub(arg1, arg2, arg3)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	fakeReturns := fake.statsDailyReturns
+	return fakeReturns.result1
+}
+
+func (fake *FakeHttpClient) StatsDailyCallCount() int {
+	fake.statsDailyMutex.RLock()
+	defer fake.statsDailyMutex.RUnlock()
+	return len(fake.statsDailyArgsForCall)
+}
+
+func (fake *FakeHttpClient) StatsDailyCalls(stub func(string, string, interface{}) error) {
+	fake.statsDailyMutex.Lock()
+	defer fake.statsDailyMutex.Unlock()
+	fake.StatsDailyStub = stub
+}
+
+func (fake *FakeHttpClient) StatsDailyArgsForCall(i int) (string, string, interface{}) {
+	fake.statsDailyMutex.RLock()
+	defer fake.statsDailyMutex.RUnlock()
+	argsForCall := fake.statsDailyArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2, argsForCall.arg3
+}
+
+func (fake *FakeHttpClient) StatsDailyReturns(result1 error) {
+	fake.statsDailyMutex.Lock()
+	defer fake.statsDailyMutex.Unlock()
+	fake.StatsDailyStub = nil
+	fake.statsDailyReturns = struct {
+		result1 error
+	}{result1}
+}
+
+func (fake *FakeHttpClient) StatsDailyReturnsOnCall(i int, result1 error) {
+	fake.statsDailyMutex.Lock()
+	defer fake.statsDailyMutex.Unlock()
+	fake.StatsDailyStub = nil
+	if fake.statsDailyReturnsOnCall == nil {
+		fake.statsDailyReturnsOnCall = make(map[int]struct {
+			result1 error
+		})
+	}
+	fake.statsDailyReturnsOnCall[i] = struct {
+		result1 error
+	}{result1}
+}
+
 func (fake *FakeHttpClient) StopTask(arg1 string) (event.APIResponse, error) {
 	fake.stopTaskMutex.Lock()
 	ret, specificReturn := fake.stopTaskReturnsOnCall[len(fake.stopTaskArgsForCall)]
@@ -4526,6 +5836,69 @@ func (fake *FakeHttpClient) TaskLogArtefactReturnsOnCall(i int, result1 []byte, 
 	}
 	fake.taskLogArtefactReturnsOnCall[i] = struct {
 		result1 []byte
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) TaskStorageKey(arg1 string) (*storagecrypt.Key, error) {
+	fake.taskStorageKeyMutex.Lock()
+	ret, specificReturn := fake.taskStorageKeyReturnsOnCall[len(fake.taskStorageKeyArgsForCall)]
+	fake.taskStorageKeyArgsForCall = append(fake.taskStorageKeyArgsForCall, struct {
+		arg1 string
+	}{arg1})
+	fake.recordInvocation("TaskStorageKey", []interface{}{arg1})
+	fake.taskStorageKeyMutex.Unlock()
+	if fake.TaskStorageKeyStub != nil {
+		return fake.TaskStorageKeyStub(arg1)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	fakeReturns := fake.taskStorageKeyReturns
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *FakeHttpClient) TaskStorageKeyCallCount() int {
+	fake.taskStorageKeyMutex.RLock()
+	defer fake.taskStorageKeyMutex.RUnlock()
+	return len(fake.taskStorageKeyArgsForCall)
+}
+
+func (fake *FakeHttpClient) TaskStorageKeyCalls(stub func(string) (*storagecrypt.Key, error)) {
+	fake.taskStorageKeyMutex.Lock()
+	defer fake.taskStorageKeyMutex.Unlock()
+	fake.TaskStorageKeyStub = stub
+}
+
+func (fake *FakeHttpClient) TaskStorageKeyArgsForCall(i int) string {
+	fake.taskStorageKeyMutex.RLock()
+	defer fake.taskStorageKeyMutex.RUnlock()
+	argsForCall := fake.taskStorageKeyArgsForCall[i]
+	return argsForCall.arg1
+}
+
+func (fake *FakeHttpClient) TaskStorageKeyReturns(result1 *storagecrypt.Key, result2 error) {
+	fake.taskStorageKeyMutex.Lock()
+	defer fake.taskStorageKeyMutex.Unlock()
+	fake.TaskStorageKeyStub = nil
+	fake.taskStorageKeyReturns = struct {
+		result1 *storagecrypt.Key
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *FakeHttpClient) TaskStorageKeyReturnsOnCall(i int, result1 *storagecrypt.Key, result2 error) {
+	fake.taskStorageKeyMutex.Lock()
+	defer fake.taskStorageKeyMutex.Unlock()
+	fake.TaskStorageKeyStub = nil
+	if fake.taskStorageKeyReturnsOnCall == nil {
+		fake.taskStorageKeyReturnsOnCall = make(map[int]struct {
+			result1 *storagecrypt.Key
+			result2 error
+		})
+	}
+	fake.taskStorageKeyReturnsOnCall[i] = struct {
+		result1 *storagecrypt.Key
 		result2 error
 	}{result1, result2}
 }
@@ -5792,8 +7165,6 @@ func (fake *FakeHttpClient) Invocations() map[string][][]interface{} {
 	defer fake.appendTaskOutputMutex.RUnlock()
 	fake.cloneTaskMutex.RLock()
 	defer fake.cloneTaskMutex.RUnlock()
-	fake.createNodeMutex.RLock()
-	defer fake.createNodeMutex.RUnlock()
 	fake.createTaskMutex.RLock()
 	defer fake.createTaskMutex.RUnlock()
 	fake.docMutex.RLock()
@@ -5808,6 +7179,8 @@ func (fake *FakeHttpClient) Invocations() map[string][][]interface{} {
 	defer fake.downloadArtefactsFromTaskMutex.RUnlock()
 	fake.downloadArtefactsGenericMutex.RLock()
 	defer fake.downloadArtefactsGenericMutex.RUnlock()
+	fake.downloadResourceMutex.RLock()
+	defer fake.downloadResourceMutex.RUnlock()
 	fake.errorTaskMutex.RLock()
 	defer fake.errorTaskMutex.RUnlock()
 	fake.failTaskMutex.RLock()
@@ -5816,6 +7189,8 @@ func (fake *FakeHttpClient) Invocations() map[string][][]interface{} {
 	defer fake.finishTaskMutex.RUnlock()
 	fake.getBaseURLMutex.RLock()
 	defer fake.getBaseURLMutex.RUnlock()
+	fake.getStorageKeyMutex.RLock()
+	defer fake.getStorageKeyMutex.RUnlock()
 	fake.getTaskMutex.RLock()
 	defer fake.getTaskMutex.RUnlock()
 	fake.handleMutex.RLock()
@@ -5838,10 +7213,22 @@ func (fake *FakeHttpClient) Invocations() map[string][][]interface{} {
 	defer fake.namespaceFileListMutex.RUnlock()
 	fake.namespaceRemovePathMutex.RLock()
 	defer fake.namespaceRemovePathMutex.RUnlock()
+	fake.namespaceSyncMutex.RLock()
+	defer fake.namespaceSyncMutex.RUnlock()
 	fake.namespaceTagMutex.RLock()
 	defer fake.namespaceTagMutex.RUnlock()
-	fake.nodesTaskMutex.RLock()
-	defer fake.nodesTaskMutex.RUnlock()
+	fake.nodeQueueAddTaskMutex.RLock()
+	defer fake.nodeQueueAddTaskMutex.RUnlock()
+	fake.nodeQueueCreateMutex.RLock()
+	defer fake.nodeQueueCreateMutex.RUnlock()
+	fake.nodeQueueDelByIdMutex.RLock()
+	defer fake.nodeQueueDelByIdMutex.RUnlock()
+	fake.nodeQueueDelTaskMutex.RLock()
+	defer fake.nodeQueueDelTaskMutex.RUnlock()
+	fake.nodeQueueDeleteMutex.RLock()
+	defer fake.nodeQueueDeleteMutex.RUnlock()
+	fake.nodeQueueGetTasksMutex.RLock()
+	defer fake.nodeQueueGetTasksMutex.RUnlock()
 	fake.pipelineCreateMutex.RLock()
 	defer fake.pipelineCreateMutex.RUnlock()
 	fake.pipelineDeleteMutex.RLock()
@@ -5850,6 +7237,18 @@ func (fake *FakeHttpClient) Invocations() map[string][][]interface{} {
 	defer fake.planCreateMutex.RUnlock()
 	fake.planDeleteMutex.RLock()
 	defer fake.planDeleteMutex.RUnlock()
+	fake.queueAddTaskInProgressMutex.RLock()
+	defer fake.queueAddTaskInProgressMutex.RUnlock()
+	fake.queueCreateMutex.RLock()
+	defer fake.queueCreateMutex.RUnlock()
+	fake.queueDelTaskInProgressMutex.RLock()
+	defer fake.queueDelTaskInProgressMutex.RUnlock()
+	fake.queueDelTaskInWaitingMutex.RLock()
+	defer fake.queueDelTaskInWaitingMutex.RUnlock()
+	fake.queueDeleteMutex.RLock()
+	defer fake.queueDeleteMutex.RUnlock()
+	fake.queueGetQidMutex.RLock()
+	defer fake.queueGetQidMutex.RUnlock()
 	fake.registerNodeMutex.RLock()
 	defer fake.registerNodeMutex.RUnlock()
 	fake.removeNodeMutex.RLock()
@@ -5864,10 +7263,14 @@ func (fake *FakeHttpClient) Invocations() map[string][][]interface{} {
 	defer fake.secretEditMutex.RUnlock()
 	fake.setActiveReportMutex.RLock()
 	defer fake.setActiveReportMutex.RUnlock()
-	fake.setAgentMutex.RLock()
-	defer fake.setAgentMutex.RUnlock()
 	fake.setBaseURLMutex.RLock()
 	defer fake.setBaseURLMutex.RUnlock()
+	fake.setBasicPasswordMutex.RLock()
+	defer fake.setBasicPasswordMutex.RUnlock()
+	fake.setBasicUsernameMutex.RLock()
+	defer fake.setBasicUsernameMutex.RUnlock()
+	fake.setStorageKeyMutex.RLock()
+	defer fake.setStorageKeyMutex.RUnlock()
 	fake.setTaskFieldMutex.RLock()
 	defer fake.setTaskFieldMutex.RUnlock()
 	fake.setTaskOutputMutex.RLock()
@@ -5890,6 +7293,8 @@ func (fake *FakeHttpClient) Invocations() map[string][][]interface{} {
 	defer fake.setupTaskMutex.RUnlock()
 	fake.startTaskMutex.RLock()
 	defer fake.startTaskMutex.RUnlock()
+	fake.statsDailyMutex.RLock()
+	defer fake.statsDailyMutex.RUnlock()
 	fake.stopTaskMutex.RLock()
 	defer fake.stopTaskMutex.RUnlock()
 	fake.storageCreateMutex.RLock()
@@ -5912,6 +7317,8 @@ func (fake *FakeHttpClient) Invocations() map[string][][]interface{} {
 	defer fake.taskLogMutex.RUnlock()
 	fake.taskLogArtefactMutex.RLock()
 	defer fake.taskLogArtefactMutex.RUnlock()
+	fake.taskStorageKeyMutex.RLock()
+	defer fake.taskStorageKeyMutex.RUnlock()
 	fake.taskStreamMutex.RLock()
 	defer fake.taskStreamMutex.RUnlock()
 	fake.tokenCreateMutex.RLock()
@@ -5972,3 +7379,47 @@ func (fake *FakeHttpClient) recordInvocation(key string, args []interface{}) {
 }
 
 var _ client.HttpClient = new(FakeHttpClient)
+
+// SetRefContext is added manually: the context of the references isn't
+// used by the tests.
+func (fake *FakeHttpClient) SetRefContext(arg1 client.RefContext) {
+	fake.setRefContextMutex.Lock()
+	defer fake.setRefContextMutex.Unlock()
+	fake.setRefContextArgsForCall = append(fake.setRefContextArgsForCall, arg1)
+}
+
+func (fake *FakeHttpClient) SetRefContextCallCount() int {
+	fake.setRefContextMutex.RLock()
+	defer fake.setRefContextMutex.RUnlock()
+	return len(fake.setRefContextArgsForCall)
+}
+
+// Symlink uploads (added manually: not used by the tests).
+func (fake *FakeHttpClient) UploadArtefactSymlink(relativepath, name, target string) error {
+	return nil
+}
+
+func (fake *FakeHttpClient) UploadNamespaceSymlink(ref, relativepath, name, target string) error {
+	return nil
+}
+
+func (fake *FakeHttpClient) UploadStorageSymlink(ref, relativepath, name, target string) error {
+	return nil
+}
+
+// Tar stream transfer (added manually: not used by the tests).
+func (fake *FakeHttpClient) TarTransfer() (bool, string) { return false, "" }
+
+func (fake *FakeHttpClient) TransferCompression() string { return archive.Zstd }
+
+func (fake *FakeHttpClient) DownloadArtefactsWithSpec(id, target, kind string, filters []string, spec *tfspecs.SpecFile) error {
+	return nil
+}
+
+func (fake *FakeHttpClient) UploadArtefactsArchive(dir, compression string, ignore []string, spec *tfspecs.SpecFile) (*archive.Report, error) {
+	return &archive.Report{}, nil
+}
+
+func (fake *FakeHttpClient) UploadNamespaceArchive(ref, dir, compression string, ignore []string, spec *tfspecs.SpecFile) (*archive.Report, error) {
+	return &archive.Report{}, nil
+}

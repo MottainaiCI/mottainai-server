@@ -1,23 +1,6 @@
 /*
-
-Copyright (C) 2018  Ettore Di Giacinto <mudler@gentoo.org>
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package client
@@ -27,129 +10,74 @@ import (
 	"os"
 	"path"
 	"testing"
-	"time"
-
-	token "github.com/MottainaiCI/mottainai-server/pkg/token"
 
 	client "github.com/MottainaiCI/mottainai-server/pkg/client"
 	node "github.com/MottainaiCI/mottainai-server/pkg/nodes"
-	user "github.com/MottainaiCI/mottainai-server/pkg/user"
 	helpers "github.com/MottainaiCI/mottainai-server/tests/helpers"
-
-	"github.com/MottainaiCI/mottainai-server/pkg/mottainai"
-	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	"github.com/MottainaiCI/mottainai-server/routes"
-	"github.com/go-macaron/binding"
 )
 
-var config *setting.Config
-
-func init() {
-	config = setting.NewConfig(nil)
-	// Set env variable
-	config.Viper.SetEnvPrefix(setting.MOTTAINAI_ENV_PREFIX)
-	config.Viper.AutomaticEnv()
-	config.Viper.SetDefault("config", "")
-	config.Viper.SetDefault("etcd-config", false)
-	config.Viper.SetTypeByDefaultValue(true)
-	config.Unmarshal()
-}
-
 func TestUpload(t *testing.T) {
-	//t.Parallel()
-	binding.MaxMemory = int64(1024 * 1024 * 1)
-
-	defer os.RemoveAll(config.GetDatabase().DBPath)
-	defer os.RemoveAll(config.GetStorage().ArtefactPath)
-	db := helpers.InitDB(config)
-	defer helpers.CleanDB()
-
-	u := &user.User{}
-	u.Name = "test"
-	u.Password = "foo"
-	u.Email = "foo@bar"
-	u.MakeAdmin()
-	id, err := db.Driver.InsertAndSaltUser(u)
-	if err != nil {
-		t.Error(err)
+	dir := t.TempDir()
+	// The test database is removed at the end of the test.
+	t.Cleanup(func() {
+		if err := helpers.CleanDB(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := helpers.StartServer(dir); err != nil {
+		t.Fatal(err)
 	}
-
-	tok, err := token.GenerateUserToken(id)
-	if err != nil {
-		t.Error(err)
-	}
-
-	node := &node.Node{Key: "test"}
-	nodeid, err := db.Driver.InsertNode(node)
-	if err != nil {
-		t.Error(err)
-	}
-	_, err = db.Driver.InsertToken(tok)
-	if err != nil {
-		t.Error(err)
-	}
-	server := mottainai.Classic(config)
-	routes.SetupWebUI(server)
-	go server.Start()
-	time.Sleep(time.Duration(5 * time.Second))
-	c := client.NewTokenClient(config.GetWeb().AppURL, tok.Key, config)
-
-	dat := make(map[string]interface{})
-
-	var flagsName []string = []string{
-		"script", "storage", "source", "directory", "task", "image",
-		"namespace", "storage_path", "artefact_path", "tag_namespace",
-		"prune", "queue", "cache_image",
-	}
-
-	for _, n := range flagsName {
-		dat[n] = "test"
-	}
-
-	res, err := c.CreateTask(dat)
-	if err != nil {
-		t.Errorf(err.Error())
-	}
-	tid := res.ID
-
+	config := helpers.Config
+	db := helpers.DB
+	tid := helpers.Tasks[0]
 	fmt.Println("Created Task:", tid)
 
-	if tid == "0" {
-		t.Fatal("Document not created")
+	// Registration of a new node with the agent token of the
+	// organization.
+	agentTok, err := db.Driver.GetAgentToken(helpers.Nodes[0].TokenID)
+	if err != nil || agentTok == nil {
+		t.Fatalf("agent token not found: %v", err)
 	}
-
-	fetcher := client.NewTokenClient(config.GetWeb().AppURL, tok.Key, config)
-	fetcher.Doc(tid)
-	helpers.CreateFile(1000, "test_upload")
-	testFile := "test_upload"
-	defer os.RemoveAll(testFile)
-
-	config.GetAgent().AgentKey = node.Key
-	fetcher.RegisterNode("foo", "bar")
-
-	nd, err := db.Driver.GetNode(nodeid)
+	newAgent := client.NewAgentClient(config.GetWeb().AppURL, helpers.AgentToken, "foo", config)
+	if _, err := newAgent.RegisterNode("foo", "bar", false, map[string]int{"test": 1}, nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	nd, err := db.Driver.GetNode(node.NodeDocID(agentTok.ID, "foo"))
 	if err != nil {
-		t.Errorf(err.Error())
+		t.Fatal(err)
+	}
+	if nd.NodeID != "foo" || nd.OrgID != helpers.OrgID {
+		t.Fatal("Failed registering node", nd)
 	}
 
-	if nd.NodeID != "foo" {
-		t.Error("Failed registering node", nd)
+	// Upload of an artefact from the agent of the node of the task.
+	testFile := path.Join(dir, "test_upload")
+	if err := helpers.CreateFile(100, testFile); err != nil {
+		t.Fatal(err)
 	}
-
-	err = fetcher.UploadArtefactRetry(testFile, "/", 5)
+	agent, err := helpers.NewAgentClient()
 	if err != nil {
-		t.Errorf(err.Error())
+		t.Fatal(err)
+	}
+	agent.Doc(tid)
+	if err := agent.UploadArtefactRetry(testFile, "/", 5); err != nil {
+		t.Fatal(err)
 	}
 
-	file, err := os.Open(path.Join(config.GetStorage().ArtefactPath, tid, testFile))
+	fi, err := os.Stat(path.Join(config.GetStorage().ArtefactPath, helpers.TaskArtefactsDir(tid), "test_upload"))
 	if err != nil {
-		t.Errorf(err.Error())
+		t.Fatal(err)
+	}
+	if fi.Size() != 100*1024*1024 {
+		t.Fatalf("unexpected size %d", fi.Size())
 	}
 
-	fi, err := file.Stat()
-	if err != nil {
-		t.Errorf(err.Error())
+	// The node "foo" isn't assigned to the task: upload refused.
+	newAgent.Doc(tid)
+	if err := newAgent.UploadArtefactRetry(testFile, "/other", 1); err == nil {
+		t.Fatal("upload allowed to an agent not assigned to the task")
 	}
-
-	t.Log(fi.Size())
+	if _, err := os.Stat(path.Join(config.GetStorage().ArtefactPath, tid, "other", "test_upload")); err == nil {
+		t.Fatal("artefact written by an agent not assigned to the task")
+	}
 }
