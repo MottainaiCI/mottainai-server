@@ -1,141 +1,134 @@
 /*
-Copyright (C) 2021 Daniele Rondina <geaaru@sabayonlinux.org>
-
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
 
 	setting "github.com/MottainaiCI/mottainai-server/mottainai-scheduler/pkg/config"
 	"github.com/MottainaiCI/mottainai-server/mottainai-scheduler/pkg/scheduler"
-	specs "github.com/MottainaiCI/mottainai-server/mottainai-scheduler/pkg/specs"
-	client "github.com/MottainaiCI/mottainai-server/pkg/client"
 	logging "github.com/MottainaiCI/mottainai-server/pkg/logging"
+	runner "github.com/MottainaiCI/mottainai-server/pkg/runner"
 	"github.com/MottainaiCI/mottainai-server/pkg/utils"
 
-	"github.com/mudler/anagent"
 	logrus "github.com/sirupsen/logrus"
 )
 
 type MottainaiScheduler struct {
-	*anagent.Anagent
-	Client client.HttpClient
+	Config    *setting.Config
+	Logger    *logging.Logger
+	Runner    *runner.Runner
+	Scheduler *scheduler.SimpleTaskScheduler
 
 	ID       string
 	Hostname string
 }
 
-func NewScheduler() *MottainaiScheduler {
-	return &MottainaiScheduler{Anagent: anagent.New()}
+func NewScheduler(config *setting.Config) *MottainaiScheduler {
+	return &MottainaiScheduler{
+		Config: config,
+		Runner: runner.NewRunner("scheduler"),
+	}
 }
 
-func (m *MottainaiScheduler) InitializeTimer(config *setting.Config, sched specs.TaskScheduler) error {
-	var tid anagent.TimerID = "keepalive"
-
-	err := sched.Setup()
-	if err != nil {
-		msg := "Something goes wrong with scheduler setup: " + err.Error()
-		return errors.New(msg)
+func secondsDuration(name string, sec int) (time.Duration, error) {
+	if sec <= 0 {
+		return 0, fmt.Errorf("invalid value %d for %s", sec, name)
 	}
-
-	duration, err := time.ParseDuration(fmt.Sprintf("%ds", config.GetScheduler().ScheduleTimerSec))
-	if err != nil {
-		return errors.New("Error on parse scheduler timer seconds: " + err.Error())
-	}
-
-	dSyncDflQueue, err := time.ParseDuration(
-		fmt.Sprintf("%ds", config.GetScheduler().SyncDefaultQueueTimerSec),
-	)
-	if err != nil {
-		return errors.New("Error on parse sync_default_queue_sec value: " + err.Error())
-	}
-
-	dSyncNodes, err := time.ParseDuration(
-		fmt.Sprintf("%ds", config.GetScheduler().SyncNodesTimerSec),
-	)
-	if err != nil {
-		return errors.New("Error on parse sync_nodes_sec value: " + err.Error())
-	}
-
-	m.Timer(tid, time.Now(), duration,
-		true,
-		func(a *anagent.Anagent) {
-
-			err = sched.Schedule()
-			if err != nil {
-				fmt.Println("Error on schedule tasks " + err.Error())
-			}
-		})
-
-	m.Timer("align_nodes", time.Now(), dSyncNodes,
-		true,
-		func(a *anagent.Anagent) {
-			err = sched.RetrieveNodes()
-			if err != nil {
-				fmt.Println("Error on retrieve nodes " + err.Error())
-			}
-		})
-
-	m.Timer("sync_default_queue", time.Now().Add(dSyncDflQueue), dSyncDflQueue,
-		true,
-		func(a *anagent.Anagent) {
-			err = sched.RetrieveDefaultQueue()
-			if err != nil {
-				fmt.Println("Error on retrieve default queue " + err.Error())
-			}
-		})
-
-	return nil
+	return time.Duration(sec) * time.Second, nil
 }
 
-func (m *MottainaiScheduler) Run() error {
-	var err error
+func (m *MottainaiScheduler) logError(msg string, err error) {
+	m.Logger.WithFields(logrus.Fields{
+		"component": "scheduler",
+		"error":     err.Error(),
+	}).Error(msg)
+}
 
-	m.Invoke(func(config *setting.Config) {
-		mcfg := config.ToMottainaiConfig()
-		logger := logging.New()
-		logger.SetupWithConfig(true, mcfg)
-		logger.WithFields(logrus.Fields{
-			"component": "scheduler",
-		}).Info("Starting")
-		m.Map(logger)
+func (m *MottainaiScheduler) InitializeTimer(sched *scheduler.SimpleTaskScheduler) error {
+	if err := sched.Setup(); err != nil {
+		return errors.New("Something goes wrong with scheduler setup: " + err.Error())
+	}
 
-		// Create Scheduler
-		s := scheduler.NewSimpleTaskScheduler(config, m.Anagent)
-		m.Map(s)
-
-		m.ID = utils.GenID()
-		m.Hostname = utils.Hostname()
-
-		err = m.InitializeTimer(config, s)
-	})
-
+	cfg := m.Config.GetScheduler()
+	dSchedule, err := secondsDuration("schedule_timer_sec", cfg.ScheduleTimerSec)
 	if err != nil {
-		fmt.Println(err.Error())
+		return err
+	}
+	dSyncDflQueue, err := secondsDuration("sync_default_queue_sec", cfg.SyncDefaultQueueTimerSec)
+	if err != nil {
+		return err
+	}
+	dSyncNodes, err := secondsDuration("sync_nodes_sec", cfg.SyncNodesTimerSec)
+	if err != nil {
 		return err
 	}
 
-	m.Start()
+	_, err = m.Runner.Every("schedule", dSchedule, func(ctx context.Context, j *runner.Job) {
+		if err := sched.Schedule(); err != nil {
+			m.logError("Error on schedule tasks", err)
+		}
+	})
+	if err != nil {
+		return err
+	}
+
+	_, err = m.Runner.Every("align_nodes", dSyncNodes, func(ctx context.Context, j *runner.Job) {
+		if err := sched.RetrieveNodes(); err != nil {
+			m.logError("Error on retrieve nodes", err)
+		}
+	})
+	if err != nil {
+		return err
+	}
+
+	hb := cfg.HeartbeatSec
+	if hb <= 0 {
+		hb = 30
+	}
+	{
+		_, err = m.Runner.Every("heartbeat", time.Duration(hb)*time.Second, func(ctx context.Context, j *runner.Job) {
+			if err := sched.Heartbeat(); err != nil {
+				m.logError("Error on heartbeat", err)
+			}
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	_, err = m.Runner.AddJob("sync_default_queue", time.Now().Add(dSyncDflQueue),
+		dSyncDflQueue, true, func(ctx context.Context, j *runner.Job) {
+			if err := sched.RetrieveDefaultQueue(); err != nil {
+				m.logError("Error on retrieve default queue", err)
+			}
+		})
+	return err
+}
+
+func (m *MottainaiScheduler) Run() error {
+	m.Logger = logging.New()
+	m.Logger.SetupWithConfig(true, m.Config.ToMottainaiConfig())
+	m.Logger.WithFields(logrus.Fields{
+		"component": "scheduler",
+	}).Info("Starting")
+
+	m.ID = utils.GenID()
+	m.Hostname = utils.Hostname()
+
+	s := scheduler.NewSimpleTaskScheduler(m.Config)
+	m.Scheduler = s
+
+	if err := m.InitializeTimer(s); err != nil {
+		return err
+	}
+
+	m.Runner.Run()
 	return errors.New("Scheduler stopped")
 }

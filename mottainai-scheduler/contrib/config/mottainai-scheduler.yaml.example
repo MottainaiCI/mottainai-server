@@ -30,7 +30,8 @@ web:
 
 scheduler:
 
-  # API Key
+  # API Key: an API token of the organization created by a manager
+  # (mottainai-cli token create --org <org> --name scheduler).
   #api_key: "xxxxxx"
 
   # Define Queues handled by Agent and number of concurrency tasks
@@ -38,3 +39,20 @@ scheduler:
   #  - queue1
   #  - queue2
 
+
+  # Queues never monitored.
+  # excluded_queues:
+  #  - queue3
+
+  # Organization of the scheduler (optional, it's the organization of the
+  # api_key). The scheduler registers itself on the server, monitors only
+  # the queues and the agents of the organization and receives with the
+  # heartbeat the queues defined at runtime by the managers
+  # (mottainai-cli org schedulers queues ...).
+  # organization: "acme"
+
+  # Id of the scheduler on the server (default the hostname).
+  # id: "scheduler-01"
+
+  # Interval of the heartbeat in seconds.
+  # heartbeat_sec: 30

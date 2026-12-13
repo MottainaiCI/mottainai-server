@@ -1,13 +1,19 @@
 [Unit]
-Description=Mottainai Agent (Instance %i)
+Description=Mottainai Scheduler (Instance %i)
+Wants=network-online.target
 After=network-online.target
 
 [Service]
 WorkingDirectory=/srv/mottainai
+EnvironmentFile=-/etc/mottainai/%i.env
 ExecStart=/usr/bin/mottainai-scheduler daemon --config /etc/mottainai/%i.yaml
 User=mottainai-agent
 Group=mottainai
 Restart=always
 RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
 [Install]
 WantedBy=multi-user.target

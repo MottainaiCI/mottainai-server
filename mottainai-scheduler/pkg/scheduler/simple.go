@@ -1,23 +1,6 @@
 /*
-Copyright (C) 2021 Daniele Rondina <geaaru@sabayonlinux.org>
-
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package scheduler
@@ -30,22 +13,21 @@ import (
 
 	setting "github.com/MottainaiCI/mottainai-server/mottainai-scheduler/pkg/config"
 	specs "github.com/MottainaiCI/mottainai-server/mottainai-scheduler/pkg/specs"
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
+	nodes "github.com/MottainaiCI/mottainai-server/pkg/nodes"
 	"github.com/MottainaiCI/mottainai-server/pkg/queues"
 	msetting "github.com/MottainaiCI/mottainai-server/pkg/settings"
 	tasks "github.com/MottainaiCI/mottainai-server/pkg/tasks"
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
-
-	"github.com/mudler/anagent"
 )
 
 type SimpleTaskScheduler struct {
 	*DefaultTaskScheduler
 }
 
-func NewSimpleTaskScheduler(config *setting.Config, agent *anagent.Anagent) *SimpleTaskScheduler {
+func NewSimpleTaskScheduler(config *setting.Config) *SimpleTaskScheduler {
 	return &SimpleTaskScheduler{
-		DefaultTaskScheduler: NewDefaultTaskScheduler(config, agent),
+		DefaultTaskScheduler: NewDefaultTaskScheduler(config),
 	}
 }
 
@@ -58,7 +40,7 @@ func (s *SimpleTaskScheduler) Schedule() error {
 	if len(tasksmap) > 0 {
 		for nodeid, m := range tasksmap {
 
-			akey := s.Agents[nodeid].Key
+			akey := s.Agents[nodeid].TokenID
 			nid := s.Agents[nodeid].NodeID
 
 			for q, qtasks := range m {
@@ -78,7 +60,6 @@ func (s *SimpleTaskScheduler) Schedule() error {
 							fields[0],
 							fields[1],
 							err.Error()))
-						goto end
 					}
 
 					taskCandidate := tasks.NewTaskFromJson(tdata)
@@ -229,7 +210,9 @@ func (s *SimpleTaskScheduler) AnalyzePipeline(pid string, q queues.Queue, allQue
 		return err
 	}
 
-	if len(p.Chain) > 0 {
+	if p.IsDag() {
+		allTasksDone, err = s.elaboratePipelineDag(&p, q, allQueues)
+	} else if len(p.Chain) > 0 {
 		allTasksDone, err = s.elaboratePipelineChain(&p, q, allQueues)
 
 	} else if len(p.Chord) > 0 {
@@ -323,11 +306,11 @@ func (s *DefaultTaskScheduler) elaboratePipelineChord(p *tasks.Pipeline, q queue
 		for _, t := range p.Chord {
 			if p.Tasks[t].Status == msetting.TASK_STATE_WAIT {
 				if errGroup != nil {
-					err = s.FailTask(p.Tasks[t].ID, p.Tasks[t].Queue,
+					err = s.FailTask(p.Tasks[t].ID, p.Tasks[t].Queue, q.OrgID,
 						"Task in error a cause to errors with other "+
 							"tasks of the pipeline: "+errGroup.Error())
 				} else {
-					err = s.FailTask(p.Tasks[t].ID, p.Tasks[t].Queue,
+					err = s.FailTask(p.Tasks[t].ID, p.Tasks[t].Queue, q.OrgID,
 						"Task in error a cause to errors with other "+
 							"tasks of the pipeline.")
 				}
@@ -350,7 +333,7 @@ func (s *DefaultTaskScheduler) elaboratePipelineChord(p *tasks.Pipeline, q queue
 					}
 
 					// POST: set the task in error
-					err = s.FailTask(p.Tasks[t].ID, p.Tasks[t].Queue,
+					err = s.FailTask(p.Tasks[t].ID, p.Tasks[t].Queue, q.OrgID,
 						"Task in error a cause to errors with other "+
 							"tasks of the pipeline"+errMsg)
 				}
@@ -383,7 +366,7 @@ func (s *DefaultTaskScheduler) elaboratePipelineChord(p *tasks.Pipeline, q queue
 					!q.HasTaskInWaiting(p.Tasks[t].ID) &&
 					!q.HasTaskInRunning(p.Tasks[t].ID) {
 					// POST: The task
-					err = s.AddTask2Queue(p.Tasks[t].ID, p.Tasks[t].Queue)
+					err = s.addTaskToQueueOf(p.Tasks[t].ID, p.Tasks[t].Queue, q, allQueues)
 					if err != nil {
 						fmt.Println("Error on add task " + p.Tasks[t].ID +
 							" in queue " + p.Tasks[t].Queue)
@@ -398,16 +381,11 @@ func (s *DefaultTaskScheduler) elaboratePipelineChord(p *tasks.Pipeline, q queue
 					// Retrieve queue data
 					var qTask *queues.Queue = nil
 
-					for idx, qT := range allQueues {
-						if qT.Name == p.Tasks[t].Queue {
-							qTask = &allQueues[idx]
-							break
-						}
-					}
+					qTask = findOrgQueue(allQueues, q.OrgID, p.Tasks[t].Queue)
 
 					if qTask == nil || (!qTask.HasTaskInWaiting(p.Tasks[t].ID) && !qTask.HasTaskInRunning(p.Tasks[t].ID)) {
 						// POST: If qTask is nil means that the queue is not present yet.
-						err = s.AddTask2Queue(p.Tasks[t].ID, p.Tasks[t].Queue)
+						err = s.addTaskToQueueOf(p.Tasks[t].ID, p.Tasks[t].Queue, q, allQueues)
 						if err != nil {
 							fmt.Println("Error on add task " + p.Tasks[t].ID +
 								" in queue " + p.Tasks[t].Queue)
@@ -443,7 +421,7 @@ func (s *DefaultTaskScheduler) elaboratePipelineChain(p *tasks.Pipeline, q queue
 
 		if pipelineInError {
 			// POST: set the task in error
-			err = s.FailTask(p.Tasks[t].ID, p.Tasks[t].Queue,
+			err = s.FailTask(p.Tasks[t].ID, p.Tasks[t].Queue, q.OrgID,
 				"Task in error a cause to errors with other "+
 					"tasks of the pipeline")
 
@@ -472,7 +450,7 @@ func (s *DefaultTaskScheduler) elaboratePipelineChain(p *tasks.Pipeline, q queue
 				!q.HasTaskInWaiting(p.Tasks[t].ID) &&
 				!q.HasTaskInRunning(p.Tasks[t].ID) {
 				// POST: The task
-				err = s.AddTask2Queue(p.Tasks[t].ID, p.Tasks[t].Queue)
+				err = s.addTaskToQueueOf(p.Tasks[t].ID, p.Tasks[t].Queue, q, allQueues)
 				if err != nil {
 					fmt.Println("Error on add task " + p.Tasks[t].ID +
 						" in queue " + p.Tasks[t].Queue)
@@ -484,17 +462,12 @@ func (s *DefaultTaskScheduler) elaboratePipelineChain(p *tasks.Pipeline, q queue
 				// Retrieve queue data
 				var qTask *queues.Queue = nil
 
-				for idx, qT := range allQueues {
-					if qT.Name == p.Tasks[t].Queue {
-						qTask = &allQueues[idx]
-						break
-					}
-				}
+				qTask = findOrgQueue(allQueues, q.OrgID, p.Tasks[t].Queue)
 
 				if qTask == nil || (!qTask.HasTaskInWaiting(p.Tasks[t].ID) && !qTask.HasTaskInRunning(p.Tasks[t].ID)) {
 
 					// POST: If qTask is nil means that the queue is not present yet.
-					err = s.AddTask2Queue(p.Tasks[t].ID, p.Tasks[t].Queue)
+					err = s.addTaskToQueueOf(p.Tasks[t].ID, p.Tasks[t].Queue, q, allQueues)
 					if err != nil {
 						fmt.Println("Error on add task " + p.Tasks[t].ID +
 							" in queue " + p.Tasks[t].Queue)
@@ -516,21 +489,131 @@ func (s *DefaultTaskScheduler) elaboratePipelineChain(p *tasks.Pipeline, q queue
 func (s *DefaultTaskScheduler) elaborateQueue(queue queues.Queue, nodeQueues []queues.NodeQueues) (map[string][]string, error) {
 	ans := make(map[string][]string, 0)
 
-	isDefaultQueue := false
-	if queue.Name == s.DefaultQueue {
-		isDefaultQueue = true
+	// Retrieve the list of agents with the specified queues
+	validAgents := AvailableSlots(queue, nodeQueues, s.Agents, s.DefaultQueue)
+	if len(validAgents) == 0 {
+		return ans, nil
+	}
+	sort.Sort(specs.NodeSlotsList(validAgents))
+
+	free := 0
+	for _, n := range validAgents {
+		free += n.AvailableSlot
 	}
 
-	// Retrieve the list of agents with the specified queues
-	validAgents := []specs.NodeSlots{}
-	for _, node := range nodeQueues {
-		nodeKey := fmt.Sprintf("%s-%s", node.NodeId, node.AgentKey)
-		if maxTasks, ok := s.Agents[nodeKey].Queues[queue.Name]; ok {
-			tt, ok := node.Queues[queue.Name]
-			slot := specs.NodeSlots{
-				Key: nodeKey,
-			}
+	for _, tid := range queue.Waiting {
+		if free == 0 {
+			break
+		}
 
+		// Ensure that the task is not completed.
+		tdata, err := s.Fetcher.GetTask(tid)
+		if err != nil {
+			return ans, errors.New(fmt.Sprintf(
+				"Error on retrieve data of the task %s to queue %s (%s): %s."+
+					" Waiting next cycle.",
+				tid,
+				queue.Name,
+				queue.Qid,
+				err.Error()))
+		}
+		taskCandidate := tasks.NewTaskFromJson(tdata)
+
+		if taskCandidate.Status == msetting.TASK_STATE_DONE ||
+			taskCandidate.Status == msetting.TASK_STATE_STOPPED ||
+			taskCandidate.Status == msetting.TASK_STATE_ASK_STOP {
+
+			// Removing task from queue.
+			_, err = s.Fetcher.QueueDelTaskInWaiting(queue.Qid, tid)
+			if err != nil {
+				return ans, errors.New(fmt.Sprintf(
+					"Error on remove the task %s already complete from queue %s (%s): %s."+
+						" Waiting next cycle.",
+					tid,
+					queue.Name,
+					queue.Qid,
+					err.Error()))
+			}
+			continue
+		}
+
+		// The first node with free slots that can run the project of the
+		// task (projects override of the agent token). The task stays in
+		// the queue when no node allows its project.
+		if key := PickNode(validAgents, s.Agents, taskCandidate.ProjectID); key != "" {
+			ans[key] = append(ans[key], tid)
+			free--
+		}
+	}
+
+	return ans, nil
+}
+
+// PickNode returns the key of the first node with a free slot that can
+// run the tasks of the project and takes the slot ("" if none).
+func PickNode(slots []specs.NodeSlots, agents map[string]nodes.Node, projectID string) string {
+	for i := range slots {
+		if slots[i].AvailableSlot <= 0 {
+			continue
+		}
+		if agent, ok := agents[slots[i].Key]; ok && !agent.AllowsProject(projectID) {
+			continue
+		}
+		slots[i].AvailableSlot--
+		return slots[i].Key
+	}
+	return ""
+}
+
+// findOrgQueue returns the queue of the organization with the name in
+// input or nil.
+func findOrgQueue(all []queues.Queue, orgID, name string) *queues.Queue {
+	for idx := range all {
+		if all[idx].Name == name && all[idx].OrgID == orgID {
+			return &all[idx]
+		}
+	}
+	return nil
+}
+
+// addTaskToQueueOf adds the task of a pipeline of the queue q to the
+// queue name of the same organization: the qid is used directly when
+// the queue is known.
+func (s *DefaultTaskScheduler) addTaskToQueueOf(tid, name string, q queues.Queue, all []queues.Queue) error {
+	if name == "" {
+		name = s.DefaultQueue
+	}
+	if name == q.Name {
+		return s.AddTask2QueueByQid(tid, q.Qid)
+	}
+	if qt := findOrgQueue(all, q.OrgID, name); qt != nil {
+		return s.AddTask2QueueByQid(tid, qt.Qid)
+	}
+	return s.AddTask2Queue(tid, name, q.OrgID)
+}
+
+// AvailableSlots returns the free slots of the nodes for the tasks of the
+// queue. Only the nodes of the organization of the queue are used: the
+// tasks of an organization never run on the agents of another one.
+func AvailableSlots(queue queues.Queue, nodeQueues []queues.NodeQueues,
+	agents map[string]nodes.Node, defaultQueue string) []specs.NodeSlots {
+	validAgents := []specs.NodeSlots{}
+	if queue.OrgID == "" {
+		// Queue without organization (created before the organizations):
+		// no agent can run its tasks.
+		return validAgents
+	}
+	isDefaultQueue := queue.Name == defaultQueue
+
+	for _, node := range nodeQueues {
+		nodeKey := NodeKey(node.AgentKey, node.NodeId)
+		agent, ok := agents[nodeKey]
+		if !ok || agent.OrgID != queue.OrgID {
+			continue
+		}
+		slot := specs.NodeSlots{Key: nodeKey}
+		if maxTasks, ok := agent.Queues[queue.Name]; ok {
+			tt, ok := node.Queues[queue.Name]
 			if !ok {
 				slot.AvailableSlot = maxTasks
 				validAgents = append(validAgents, slot)
@@ -538,87 +621,59 @@ func (s *DefaultTaskScheduler) elaborateQueue(queue queues.Queue, nodeQueues []q
 				slot.AvailableSlot = maxTasks - len(tt)
 				validAgents = append(validAgents, slot)
 			}
-		} else if isDefaultQueue {
-			slot := specs.NodeSlots{
-				Key: nodeKey,
-			}
-			// POST:Push the task only
-			if !s.Agents[nodeKey].Standalone {
-				// Check if there are already task in queue
-				if qtasks, ok := node.Queues[queue.Name]; ok {
-					if len(qtasks) < s.Agents[nodeKey].Concurrency {
-						slot.AvailableSlot = s.Agents[nodeKey].Concurrency - len(qtasks)
-						validAgents = append(validAgents, slot)
-					}
-				} else {
-					// POST: the node doesn't contains queue tasks for the
-					//       default queue
-					slot.AvailableSlot = s.Agents[nodeKey].Concurrency
+		} else if isDefaultQueue && !agent.Standalone {
+			// The default queue uses the concurrency of the node.
+			if qtasks, ok := node.Queues[queue.Name]; ok {
+				if len(qtasks) < agent.Concurrency {
+					slot.AvailableSlot = agent.Concurrency - len(qtasks)
 					validAgents = append(validAgents, slot)
 				}
+			} else {
+				slot.AvailableSlot = agent.Concurrency
+				validAgents = append(validAgents, slot)
 			}
 		}
 	}
+	return validAgents
+}
 
-	if len(validAgents) > 0 {
-		sort.Sort(specs.NodeSlotsList(validAgents))
+// elaboratePipelineDag sends the tasks of the DAG whose dependencies
+// ended with success and fails the tasks that depend on a failed task.
+// It returns true when all the tasks are ended.
+func (s *DefaultTaskScheduler) elaboratePipelineDag(p *tasks.Pipeline, q queues.Queue, allQueues []queues.Queue) (bool, error) {
+	step, err := p.NextDagStep()
+	if err != nil {
+		return false, err
+	}
 
-		for _, node := range validAgents {
-			if len(queue.Waiting) == 0 {
-				break
-			}
-
-			for ; node.AvailableSlot > 0; node.AvailableSlot-- {
-				if len(queue.Waiting) == 0 {
-					break
-				}
-				tid := queue.Waiting[0]
-
-				// Check if the task is already completed.
-
-				// Ensure that the task is not completed.
-				// Retrieving task information.
-				tdata, err := s.Fetcher.GetTask(tid)
-				if err != nil {
-					return ans, errors.New(fmt.Sprintf(
-						"Error on retrieve data of the task %s to queue %s (%s): %s."+
-							" Waiting next cycle.",
-						tid,
-						queue.Name,
-						queue.Qid,
-						err.Error()))
-				}
-
-				taskCandidate := tasks.NewTaskFromJson(tdata)
-
-				queue.Waiting = queue.Waiting[1:]
-
-				if taskCandidate.Status == msetting.TASK_STATE_DONE ||
-					taskCandidate.Status == msetting.TASK_STATE_STOPPED ||
-					taskCandidate.Status == msetting.TASK_STATE_ASK_STOP {
-
-					// Removing task from queue.
-					_, err = s.Fetcher.QueueDelTaskInWaiting(queue.Qid, tid)
-					if err != nil {
-						return ans, errors.New(fmt.Sprintf(
-							"Error on remove the task %s already complete from queue %s (%s): %s."+
-								" Waiting next cycle.",
-							tid,
-							queue.Name,
-							queue.Qid,
-							err.Error()))
-					}
-
-				} else {
-					if _, ok := ans[node.Key]; ok {
-						ans[node.Key] = append(ans[node.Key], tid)
-					} else {
-						ans[node.Key] = []string{tid}
-					}
-				}
-			}
+	for _, name := range step.ToFail {
+		t := p.Tasks[name]
+		fmt.Println(fmt.Sprintf("For pipeline %s the task %s (%s) fails: a dependency failed.",
+			p.ID, name, t.ID))
+		if ferr := s.FailTask(t.ID, t.Queue, q.OrgID,
+			"Task in error a cause to the failure of a dependency in the pipeline."); ferr != nil {
+			err = ferr
 		}
 	}
 
-	return ans, nil
+	for _, name := range step.Ready {
+		t := p.Tasks[name]
+		if t.Node != "" {
+			// Already assigned to an agent.
+			continue
+		}
+		qTask := findOrgQueue(allQueues, q.OrgID, t.Queue)
+		if qTask != nil && (qTask.HasTaskInWaiting(t.ID) || qTask.HasTaskInRunning(t.ID)) {
+			continue
+		}
+		if aerr := s.addTaskToQueueOf(t.ID, t.Queue, q, allQueues); aerr != nil {
+			fmt.Println("Error on add task " + t.ID + " in queue " + t.Queue)
+			err = aerr
+			continue
+		}
+		fmt.Println(fmt.Sprintf("For pipeline %s added task %s (%s) to queue %s.",
+			p.ID, name, t.ID, t.Queue))
+	}
+
+	return step.Completed && len(step.ToFail) == 0, err
 }

@@ -1,0 +1,15 @@
+# Options of /etc/init.d/mottainai-scheduler
+
+# Configuration file.
+#MOTTAINAI_CONFIG="/etc/mottainai/mottainai-scheduler.yaml"
+
+# File with the environment of the scheduler (KEY=VALUE lines).
+#MOTTAINAI_ENV_FILE="/etc/mottainai/mottainai-scheduler.env"
+
+# Additional options of "mottainai-scheduler daemon".
+#MOTTAINAI_SCHEDULER_OPTS=""
+
+#MOTTAINAI_USER="mottainai-agent"
+#MOTTAINAI_GROUP="mottainai"
+#MOTTAINAI_WORKDIR="/srv/mottainai"
+#MOTTAINAI_LOGDIR="/var/log/mottainai"

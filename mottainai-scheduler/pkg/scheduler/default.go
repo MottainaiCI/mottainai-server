@@ -1,23 +1,6 @@
 /*
-Copyright (C) 2021 Daniele Rondina <geaaru@sabayonlinux.org>
-
-Credits goes also to Gogs authors, some code portions and re-implemented design
-are also coming from the Gogs project, which is using the go-macaron framework
-and was really source of ispiration. Kudos to them!
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package scheduler
@@ -29,32 +12,31 @@ import (
 	"sync"
 
 	setting "github.com/MottainaiCI/mottainai-server/mottainai-scheduler/pkg/config"
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
 	"github.com/MottainaiCI/mottainai-server/pkg/client"
 	"github.com/MottainaiCI/mottainai-server/pkg/nodes"
 	"github.com/MottainaiCI/mottainai-server/pkg/queues"
 	msetting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	"github.com/MottainaiCI/mottainai-server/pkg/utils"
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
-
-	"github.com/mudler/anagent"
 )
 
 type DefaultTaskScheduler struct {
-	Config    *setting.Config
-	Scheduler *anagent.Anagent
-	Fetcher   client.HttpClient
+	Config  *setting.Config
+	Fetcher client.HttpClient
 
 	Mutex sync.Mutex
 
 	DefaultQueue string
 	Agents       map[string]nodes.Node
+
+	// Queues to monitor (configuration or runtime remapping received
+	// with the heartbeat).
+	runtime Runtime
 }
 
-func NewDefaultTaskScheduler(config *setting.Config, agent *anagent.Anagent) *DefaultTaskScheduler {
+func NewDefaultTaskScheduler(config *setting.Config) *DefaultTaskScheduler {
 	ans := &DefaultTaskScheduler{
 		Config:       config,
-		Scheduler:    agent,
 		DefaultQueue: "general",
 		Agents:       make(map[string]nodes.Node, 0),
 		Mutex:        sync.Mutex{},
@@ -68,11 +50,17 @@ func NewDefaultTaskScheduler(config *setting.Config, agent *anagent.Anagent) *De
 	)
 
 	ans.Fetcher = fetcher
+	ans.initRuntime()
 
 	return ans
 }
 
 func (s *DefaultTaskScheduler) Setup() error {
+	// Registration on the server and queues to monitor.
+	if err := s.Heartbeat(); err != nil {
+		return err
+	}
+
 	// Initialize list of the nodes
 	err := s.RetrieveNodes()
 	if err != nil {
@@ -87,28 +75,10 @@ func (s *DefaultTaskScheduler) Setup() error {
 	return nil
 }
 
+// RetrieveDefaultQueue updates the default queue: it's returned by the
+// server with the heartbeat.
 func (s *DefaultTaskScheduler) RetrieveDefaultQueue() error {
-	var tlist []msetting.Setting
-
-	req := &schema.Request{
-		Route:  v1.Schema.GetSettingRoute("show_all"),
-		Target: &tlist,
-	}
-
-	err := s.Fetcher.Handle(req)
-	if err != nil {
-		return err
-	}
-
-	// Retrieve general queue config
-	for _, i := range tlist {
-		if i.Key == msetting.SYSTEM_TASKS_DEFAULT_QUEUE {
-			s.DefaultQueue = i.Value
-			break
-		}
-	}
-
-	return nil
+	return s.Heartbeat()
 }
 
 func (s *DefaultTaskScheduler) RetrieveNodes() error {
@@ -127,10 +97,20 @@ func (s *DefaultTaskScheduler) RetrieveNodes() error {
 		return err
 	}
 
-	if len(s.Config.GetScheduler().Queues) > 0 {
+	rt := s.GetRuntime()
+	if rt.OrgID != "" {
+		inOrg := []nodes.Node{}
+		for _, node := range n {
+			if node.OrgID == rt.OrgID {
+				inOrg = append(inOrg, node)
+			}
+		}
+		n = inOrg
+	}
+	if len(rt.Queues.Queues) > 0 {
 		for _, node := range n {
 			valid := false
-			for _, q := range s.Config.GetScheduler().Queues {
+			for _, q := range rt.Queues.Queues {
 				if node.HasQueue(q) {
 					valid = true
 					break
@@ -149,7 +129,7 @@ func (s *DefaultTaskScheduler) RetrieveNodes() error {
 	m := make(map[string]nodes.Node, 0)
 
 	for _, node := range n {
-		m[fmt.Sprintf("%s-%s", node.NodeID, node.Key)] = node
+		m[NodeKey(node.TokenID, node.NodeID)] = node
 	}
 	// Store agent data
 	s.Agents = m
@@ -165,10 +145,11 @@ func (s *DefaultTaskScheduler) GetQueues() ([]queues.Queue, error) {
 		Target: &n,
 	}
 
-	if len(s.Config.GetScheduler().Queues) > 0 {
+	rt := s.GetRuntime()
+	if len(rt.Queues.Queues) > 0 {
 		// POST: Get only defined queues
 		body := map[string]interface{}{
-			"queues": s.Config.GetScheduler().Queues,
+			"queues": rt.Queues.Queues,
 		}
 
 		b, err := json.Marshal(body)
@@ -184,18 +165,19 @@ func (s *DefaultTaskScheduler) GetQueues() ([]queues.Queue, error) {
 		return n, err
 	}
 
-	if len(s.Config.GetScheduler().ExcludedQueues) > 0 && len(n) > 0 {
-		filtered := []queues.Queue{}
-		for _, q := range n {
-			if utils.ArrayContainsString(s.Config.GetScheduler().ExcludedQueues, q.Name) {
-				continue
-			}
-			filtered = append(filtered, q)
+	filtered := []queues.Queue{}
+	for _, q := range n {
+		if rt.OrgID != "" && q.OrgID != rt.OrgID {
+			continue
 		}
-		n = filtered
+		if !rt.Queues.Monitors(q.Name) {
+			continue
+		}
+		filtered = append(filtered, q)
 	}
+	s.setMonitored(filtered)
 
-	return n, nil
+	return filtered, nil
 }
 
 func (s *DefaultTaskScheduler) GetNodeQueues() ([]queues.NodeQueues, error) {
@@ -217,7 +199,7 @@ func (s *DefaultTaskScheduler) GetNodeQueues() ([]queues.NodeQueues, error) {
 
 	// Get The queues of the nodes available
 	for _, q := range n {
-		if _, ok := s.Agents[fmt.Sprintf("%s-%s", q.NodeId, q.AgentKey)]; ok {
+		if _, ok := s.Agents[NodeKey(q.AgentKey, q.NodeId)]; ok {
 			filtered = append(filtered, q)
 		}
 	}
@@ -225,7 +207,16 @@ func (s *DefaultTaskScheduler) GetNodeQueues() ([]queues.NodeQueues, error) {
 	return filtered, nil
 }
 
-func (s *DefaultTaskScheduler) FailTask(tid, queue, errmsg string) error {
+// NodeKey returns the key of a node: the id of the node document that is
+// calculated from the agent token (akey of the node queue) and the node
+// id.
+func NodeKey(tokenID, nodeID string) string {
+	return nodes.NodeDocID(tokenID, nodeID)
+}
+
+// FailTask sets the task in failure and removes it from the queue (of the
+// organization orgID).
+func (s *DefaultTaskScheduler) FailTask(tid, queue, orgID, errmsg string) error {
 
 	req := &schema.Request{
 		Route: v1.Schema.GetTaskRoute("update"),
@@ -255,7 +246,7 @@ func (s *DefaultTaskScheduler) FailTask(tid, queue, errmsg string) error {
 	}
 
 	// Delete task from the queue
-	err = s.DelTask2Queue(tid, queue)
+	err = s.DelTask2Queue(tid, queue, orgID)
 	if err != nil {
 		return err
 	}
@@ -263,28 +254,43 @@ func (s *DefaultTaskScheduler) FailTask(tid, queue, errmsg string) error {
 	return nil
 }
 
-func (s *DefaultTaskScheduler) DelTask2Queue(tid, queue string) error {
+// GetQid returns the id of the queue of the organization orgID.
+func (s *DefaultTaskScheduler) GetQid(queue, orgID string) (string, error) {
 	var qid string
 
 	if queue == "" {
 		queue = s.DefaultQueue
 	}
 
-	// Retrieve qid of the queue
+	// The queue names are unique inside an organization.
 	req := &schema.Request{
 		Route: v1.Schema.GetQueueRoute("get_qid"),
 		Options: map[string]interface{}{
 			":name": queue,
+			"org":   orgID,
 		},
 		Target: &qid,
 	}
 
-	err := s.Fetcher.Handle(req)
+	if err := s.Fetcher.Handle(req); err != nil {
+		return "", err
+	}
+	if qid == "" {
+		return "", fmt.Errorf("queue %s of the organization %s not found", queue, orgID)
+	}
+	return qid, nil
+}
+
+func (s *DefaultTaskScheduler) DelTask2Queue(tid, queue, orgID string) error {
+	qid, err := s.GetQid(queue, orgID)
 	if err != nil {
 		return err
 	}
+	return s.DelTask2QueueByQid(tid, qid)
+}
 
-	req = &schema.Request{
+func (s *DefaultTaskScheduler) DelTask2QueueByQid(tid, qid string) error {
+	req := &schema.Request{
 		Route: v1.Schema.GetQueueRoute("del_task"),
 		Options: map[string]interface{}{
 			":qid": qid,
@@ -292,36 +298,23 @@ func (s *DefaultTaskScheduler) DelTask2Queue(tid, queue string) error {
 		},
 	}
 
-	_, err = s.Fetcher.HandleAPIResponse(req)
+	_, err := s.Fetcher.HandleAPIResponse(req)
 
 	fmt.Println(fmt.Sprintf("Deleted task %s from queue %s", tid, qid))
 
 	return err
-
 }
 
-func (s *DefaultTaskScheduler) AddTask2Queue(tid, queue string) error {
-	var qid string
-
-	if queue == "" {
-		queue = s.DefaultQueue
-	}
-
-	// Retrieve qid of the queue
-	req := &schema.Request{
-		Route: v1.Schema.GetQueueRoute("get_qid"),
-		Options: map[string]interface{}{
-			":name": queue,
-		},
-		Target: &qid,
-	}
-
-	err := s.Fetcher.Handle(req)
+func (s *DefaultTaskScheduler) AddTask2Queue(tid, queue, orgID string) error {
+	qid, err := s.GetQid(queue, orgID)
 	if err != nil {
 		return err
 	}
+	return s.AddTask2QueueByQid(tid, qid)
+}
 
-	req = &schema.Request{
+func (s *DefaultTaskScheduler) AddTask2QueueByQid(tid, qid string) error {
+	req := &schema.Request{
 		Route: v1.Schema.GetQueueRoute("add_task"),
 		Options: map[string]interface{}{
 			":qid": qid,
@@ -329,7 +322,7 @@ func (s *DefaultTaskScheduler) AddTask2Queue(tid, queue string) error {
 		},
 	}
 
-	_, err = s.Fetcher.HandleAPIResponse(req)
+	_, err := s.Fetcher.HandleAPIResponse(req)
 
 	return err
 }
