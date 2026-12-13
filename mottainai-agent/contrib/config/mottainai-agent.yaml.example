@@ -31,10 +31,15 @@ web:
 # Mottainai agent options
 agent:
 
-  # Agent key
-  #agent_key: "xxxxxxx"
-  # API Key
-  #api_key: "xxxxxx"
+  # Agent token of the organization (mottainai-cli org agent-token create).
+  # It's possible to use the env variable MOTTAINAI_AGENT__TOKEN.
+  #token: "mta_xxxxxxxx_xxxxxxxx"
+  # Or the file with the token (e.g. a Kubernetes/Docker secret).
+  #token_file: "/etc/mottainai/agent-token"
+
+  # File where the agent stores its node id (stable across restarts).
+  # Default: <parent directory of build_path>/.mottainai-agent-node-id
+  #node_id_file: "/srv/mottainai/.mottainai-agent-node-id"
 
   # Standalone mode. Agent task only specific task
   # standalone: False
@@ -48,13 +53,20 @@ agent:
   #executor:
   # - docker
   # - lxd
-  # - virtualbox
+  # - ssh
 
   # Define Size of private queue
   # private_queue: 1
 
   # Define download speed limit. 0 means no limit
   # download_speed_limit: 0
+
+  # Transfer of artefacts and namespaces: files (a request per file) or
+  # tar (a single tar stream per tree). The symlinks are always sent as
+  # links: the content of their target is never read.
+  # transfer_mode: files
+  # Compression of the tar streams: none, gz, zstd, xz, bz2.
+  # transfer_compression: zstd
   # Define upload speed limit. 0 means no limit
   # upload_speed_limit: 0
 
@@ -102,6 +114,25 @@ agent:
 
   # Define DID mountpoint
   # docker_in_docker_endpoint: /var/run/docker.sock
+
+  # ----------------------------------
+  # ssh executor options (ssh-compose)
+  # ----------------------------------
+  # Directory with the config.yml of the remotes (ssh-compose format).
+  # ssh_config_dir: "/srv/mottainai/ssh-compose/"
+  # Key used to decrypt an encrypted config.yml
+  # (env MOTTAINAI_AGENT__SSH_CONFIG_KEY).
+  # ssh_config_key: ""
+  # Remote used when the task doesn't define it with the field image.
+  # ssh_default_remote: ""
+  # Directory on the remote where the task files are copied
+  # (<ssh_build_path>/<task id>, removed at the end of the task). The
+  # option mottainai_remote_tpath of a remote (config.yml) overrides it.
+  # ssh_build_path: "/var/tmp/mottainai"
+  # Shell used on the remote to read the task script from stdin.
+  # ssh_shell: "/bin/sh"
+  # Keep the task directory on the remote (debug).
+  # ssh_keep_workdir: false
 
   # ----------------------------------
   # ----------------------------------

@@ -1,0 +1,16 @@
+# Options of /etc/init.d/mottainai-agent
+
+# Configuration file.
+#MOTTAINAI_CONFIG="/etc/mottainai/mottainai-agent.yaml"
+
+# File with the environment of the agent (KEY=VALUE lines), e.g.
+# MOTTAINAI_AGENT__TOKEN=mta_xxx_yyy
+#MOTTAINAI_ENV_FILE="/etc/mottainai/mottainai-agent.env"
+
+# Additional options of "mottainai-agent agent".
+#MOTTAINAI_AGENT_OPTS=""
+
+#MOTTAINAI_USER="mottainai-agent"
+#MOTTAINAI_GROUP="mottainai"
+#MOTTAINAI_WORKDIR="/srv/mottainai"
+#MOTTAINAI_LOGDIR="/var/log/mottainai"

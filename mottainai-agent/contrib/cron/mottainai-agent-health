@@ -1,0 +1,7 @@
+# Health check of the Mottainai Agent for the systems without systemd
+# timers (OpenRC): install it in /etc/cron.d/.
+# root is needed for the cleanup of docker (not with LXD).
+SHELL=/bin/sh
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+*/20 * * * * root cd /srv/mottainai && /usr/bin/mottainai-agent health -o -c /etc/mottainai/mottainai-agent.yaml >/dev/null 2>&1

@@ -1,13 +1,18 @@
 [Unit]
 Description=Mottainai Agent (Instance %i)
-After=network-online.target
+Wants=network-online.target
+After=network-online.target docker.service lxd.service incus.service
 
 [Service]
 WorkingDirectory=/srv/mottainai
+# Optional environment, e.g. MOTTAINAI_AGENT__TOKEN=mta_xxx_yyy
+EnvironmentFile=-/etc/mottainai/%i.env
 ExecStart=/usr/bin/mottainai-agent agent --config /etc/mottainai/%i.yaml
 User=mottainai-agent
 Group=mottainai
 Restart=always
 RestartSec=3
+LimitNOFILE=65536
+
 [Install]
 WantedBy=multi-user.target

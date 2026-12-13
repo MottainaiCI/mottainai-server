@@ -1,0 +1,54 @@
+#!/sbin/openrc-run
+# Copyright 2026 Mottainai
+# Distributed under the terms of the GNU General Public License v3
+#
+# Mottainai Agent. The options are in /etc/conf.d/mottainai-agent.
+# Other instances are available with a symlink:
+#   ln -s mottainai-agent /etc/init.d/mottainai-agent.<name>
+# that uses /etc/mottainai/<name>.yaml, /etc/mottainai/<name>.env and
+# /etc/conf.d/mottainai-agent.<name>.
+# The health check (mottainai-agent health) is executed by cron (see
+# contrib/cron/mottainai-agent-health).
+
+if [ "${RC_SVCNAME}" = "mottainai-agent" ] ; then
+	: "${MOTTAINAI_CONFIG:=/etc/mottainai/mottainai-agent.yaml}"
+	: "${MOTTAINAI_ENV_FILE:=/etc/mottainai/mottainai-agent.env}"
+else
+	: "${MOTTAINAI_CONFIG:=/etc/mottainai/${RC_SVCNAME#mottainai-agent.}.yaml}"
+	: "${MOTTAINAI_ENV_FILE:=/etc/mottainai/${RC_SVCNAME#mottainai-agent.}.env}"
+fi
+: "${MOTTAINAI_USER:=mottainai-agent}"
+: "${MOTTAINAI_GROUP:=mottainai}"
+: "${MOTTAINAI_WORKDIR:=/srv/mottainai}"
+: "${MOTTAINAI_LOGDIR:=/var/log/mottainai}"
+
+description="Mottainai Agent"
+command="/usr/bin/mottainai-agent"
+command_args="agent --config ${MOTTAINAI_CONFIG} ${MOTTAINAI_AGENT_OPTS}"
+command_user="${MOTTAINAI_USER}:${MOTTAINAI_GROUP}"
+supervisor="supervise-daemon"
+respawn_delay=3
+directory="${MOTTAINAI_WORKDIR}"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="${MOTTAINAI_LOGDIR}/${RC_SVCNAME}.out.log"
+error_log="${MOTTAINAI_LOGDIR}/${RC_SVCNAME}.out.log"
+rc_ulimit="-n 65536"
+
+depend() {
+	need net
+	use dns logger docker lxd incus
+}
+
+start_pre() {
+	if [ ! -r "${MOTTAINAI_CONFIG}" ] ; then
+		eerror "Missing the configuration ${MOTTAINAI_CONFIG}"
+		return 1
+	fi
+	checkpath -d -m 0755 -o "${command_user}" "${MOTTAINAI_LOGDIR}"
+	# Optional environment (e.g. MOTTAINAI_AGENT__TOKEN).
+	if [ -r "${MOTTAINAI_ENV_FILE}" ] ; then
+		set -a
+		. "${MOTTAINAI_ENV_FILE}"
+		set +a
+	fi
+}

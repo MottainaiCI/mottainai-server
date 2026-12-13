@@ -1,14 +1,13 @@
 [Unit]
 Description=Mottainai Agent Health Check Service (Instance %i)
+Wants=network-online.target
 After=network-online.target
 
 [Service]
-WorkingDirectory=/srv/mottainai
-ExecStart=mottainai-agent health -o -c /etc/mottainai/%i.yaml
 Type=oneshot
+WorkingDirectory=/srv/mottainai
+EnvironmentFile=-/etc/mottainai/%i.env
+ExecStart=/usr/bin/mottainai-agent health -o -c /etc/mottainai/%i.yaml
 # NOTE: We need root for cleanup docker stuff. With LXD is not needed.
 #User=mottainai-agent
 #Group=mottainai
-[Install]
-WantedBy=network-online.target
-
