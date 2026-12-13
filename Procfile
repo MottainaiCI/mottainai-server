@@ -1,1 +1,1 @@
-web: mottainai-server web
+web: mottainai-server daemon

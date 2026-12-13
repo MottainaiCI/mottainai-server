@@ -1,0 +1,21 @@
+# Mottainai authors and contributors
+#
+# Copyright © 2017-2026 Mottainai
+# The code is distributed under the terms of the GNU General Public
+# License v3 or later (see LICENSE).
+#
+# Authors (from the git history, by number of contributions):
+
+Daniele Rondina <geaaru@macaronios.org>
+Ettore Di Giacinto <mudler@gentoo.org>
+Adib Saad <adib.saad@gmail.com>
+Luca Barbato <lu_zero@gentoo.org>
+Michael L <mike@michaellawrenceit.com>
+gfdsa <gfdsa@gfdsa.org>
+
+# Credits
+#
+# Some code portions and the original design of the web server and of the
+# authentication were coming from the Gogs project (https://gogs.io),
+# which uses the go-macaron framework and was really source of
+# inspiration. Kudos to them!
