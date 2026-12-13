@@ -1,20 +1,6 @@
 /*
-Copyright (C) 2017-2022  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package cmd
@@ -33,7 +19,7 @@ import (
 
 const (
 	exporterName = `Mottainai Exporter - Database exporter/Backup handler.
-Copyright (c) 2017-2022 Mottainai
+Copyright © 2017-2026 Mottainai
 
 `
 	exporterExamples = `
@@ -91,7 +77,7 @@ func Execute() {
 
 	var rootCmd = &cobra.Command{
 		Short:        exporterName,
-		Version:      fmt.Sprintf("%s-g%s %s", s.MOTTAINAI_VERSION, s.BuildCommit, s.BuildTime, s.BuildGoVersion),
+		Version:      fmt.Sprintf("%s-g%s %s - %s", s.MOTTAINAI_VERSION, s.BuildCommit, s.BuildTime, s.BuildGoVersion),
 		Example:      exporterExamples,
 		Args:         cobra.OnlyValidArgs,
 		SilenceUsage: true,
@@ -131,8 +117,11 @@ func Execute() {
 			}
 
 			// Parse configuration file
-			err = config.Unmarshal()
-			utils.CheckError(err)
+			if err = config.Unmarshal(); err != nil {
+				fmt.Fprintln(os.Stderr, "Error:", err.Error())
+				os.Exit(1)
+			}
+			config.WarnIfConfigNotFound("mottainai-exporter")
 		},
 	}
 
