@@ -53,6 +53,8 @@ func NewNamespaceCommand(config *setting.Config) *cobra.Command {
 		newPublishCommand(config, "append"),
 		newSyncCommand(config),
 		newCloneCommand(config),
+		newMigrateCommand(config),
+		newBackendsCommand(config),
 		newAliasCommand(config),
 		newQuotaCommand(config),
 	)
@@ -209,6 +211,11 @@ namespaces of the other users (--owner).`,
 	cmd.Flags().StringVar(&spec.Owner, "owner", "", "User of the namespace (managers only)")
 	cmd.Flags().StringVar(&spec.Visibility, "visibility", "private", "private or public")
 	cmd.Flags().StringVar(&spec.Description, "description", "", "Description")
+	cmd.Flags().StringVar(&spec.Backend, "backend", "", "Backend of the files (see `namespace backends`, default: the default backend)")
+	cmd.Flags().BoolVar(&spec.ReadOnly, "read-only", false, "Create the namespace read-only")
+	cmd.Flags().StringVar(&spec.S3BucketMode, "s3-bucket-mode", "", "Dedicated bucket on a S3 backend: managed (created by Mottainai) or external")
+	cmd.Flags().StringVar(&spec.S3Bucket, "s3-bucket", "", "Bucket (managed: default from the template of the backend; external: name of the external bucket)")
+	cmd.Flags().BoolVar(&spec.S3PublicDirect, "s3-public-direct", false, "Redirect the downloads to the dedicated bucket readable without token (public namespaces)")
 	addCacheFlags(cmd)
 	return cmd
 }
@@ -233,6 +240,14 @@ func newUpdateCommand(config *setting.Config) *cobra.Command {
 			if ok {
 				u.Cache = cache
 			}
+			if cmd.Flags().Changed("read-only") {
+				ro, _ := cmd.Flags().GetBool("read-only")
+				u.ReadOnly = &ro
+			}
+			if cmd.Flags().Changed("s3-public-direct") {
+				pd, _ := cmd.Flags().GetBool("s3-public-direct")
+				u.S3PublicDirect = &pd
+			}
 			n, err := client.NamespaceUpdateOptions(c, args[0], rc, u)
 			utils.Check(err)
 			utils.PrintJSON(n)
@@ -240,7 +255,65 @@ func newUpdateCommand(config *setting.Config) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&visibility, "visibility", "", "private or public")
 	cmd.Flags().StringVar(&description, "description", "", "Description")
+	cmd.Flags().Bool("read-only", false, "Refuse (--read-only) or allow (--read-only=false) the changes of the files")
+	cmd.Flags().Bool("s3-public-direct", false, "Enable (--s3-public-direct) or disable (=false) the redirect to the public dedicated bucket")
 	addCacheFlags(cmd)
+	return cmd
+}
+
+func newBackendsCommand(config *setting.Config) *cobra.Command {
+	return &cobra.Command{
+		Use:   "backends",
+		Short: "List the backends of the namespaces of the platform (superadmins; see org namespace-backends)",
+		Args:  cobra.NoArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			c, _ := utils.CreateRefClient(cmd, config)
+			l, err := client.NamespaceBackends(c)
+			utils.Check(err)
+			utils.PrintJSON(l)
+		},
+	}
+}
+
+func newMigrateCommand(config *setting.Config) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "migrate <namespace> <backend>",
+		Short: "Move the files of a namespace to another backend",
+		Long: `Move the files of a namespace to another backend (managers of the
+organization). The namespace is read-only during the migration, that runs
+in background: follow it with ` + "`namespace show`" + ` (field migration).
+At the end the namespace uses the new backend and it's writable again.
+With --delete-source the files are removed from the previous backend.
+
+A failed migration leaves the namespace read-only with the error: start
+it again or cancel it with --cancel (--force also a running migration
+interrupted by a restart of the server).
+
+  $ mottainai-cli namespace --org acme --project ci migrate scratch local
+  $ mottainai-cli namespace --org acme --project ci migrate scratch default --delete-source
+  $ mottainai-cli namespace --org acme --project ci migrate scratch --cancel`,
+		Args: cobra.RangeArgs(1, 2),
+		Run: func(cmd *cobra.Command, args []string) {
+			c, rc := utils.CreateRefClient(cmd, config)
+			if cancel, _ := cmd.Flags().GetBool("cancel"); cancel {
+				force, _ := cmd.Flags().GetBool("force")
+				n, err := client.NamespaceMigrationCancel(c, args[0], rc, force)
+				utils.Check(err)
+				fmt.Printf("Migration of %s cancelled.\n", n.Ref)
+				return
+			}
+			if len(args) != 2 {
+				utils.Check(fmt.Errorf("the backend of destination is mandatory"))
+			}
+			del, _ := cmd.Flags().GetBool("delete-source")
+			n, err := client.NamespaceMigrate(c, args[0], rc, args[1], del)
+			utils.Check(err)
+			fmt.Printf("Migration of %s to %s started: the namespace is read-only until the end.\n", n.Ref, args[1])
+		},
+	}
+	cmd.Flags().Bool("delete-source", false, "Remove the files from the previous backend at the end")
+	cmd.Flags().Bool("cancel", false, "Cancel a failed migration")
+	cmd.Flags().Bool("force", false, "With --cancel: cancel also a running migration")
 	return cmd
 }
 

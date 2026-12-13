@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	logrus "github.com/sirupsen/logrus"
+
 	acl "github.com/MottainaiCI/mottainai-server/pkg/acl"
 	audit "github.com/MottainaiCI/mottainai-server/pkg/audit"
 	blobstore "github.com/MottainaiCI/mottainai-server/pkg/blobstore"
@@ -321,6 +323,12 @@ func (m *Manager) Namespace(a Actor, ref string, rc RefContext, need acl.Perm) (
 	if err := needPerm(m.NamespacePermission(a, n), need, "namespace "+ref); err != nil {
 		return nil, err
 	}
+	// The changes of the files are refused on the read-only namespaces
+	// and during a migration (the document is reloaded at every
+	// request: the block applies to all the instances).
+	if need == acl.PermWrite && !n.IsWritable() {
+		return nil, readOnlyError(n)
+	}
 	return n, nil
 }
 
@@ -339,14 +347,25 @@ type NamespaceView struct {
 	Ref        string   `json:"ref"`
 	Permission string   `json:"permission"`
 	Aliases    []string `json:"aliases"`
+	// Directory of the files for the backends of type dir
+	// (administrators of the namespace).
+	LocalPath string `json:"local_path,omitempty"`
 }
 
 func (m *Manager) namespaceView(a Actor, n *namespace.Namespace) NamespaceView {
+	perm := m.NamespacePermission(a, n)
 	v := NamespaceView{
 		Namespace:  *n,
 		Ref:        n.Ref(),
-		Permission: m.NamespacePermission(a, n).String(),
+		Permission: perm.String(),
 		Aliases:    []string{},
+	}
+	if perm >= acl.PermAdmin {
+		// Directory of the files on the server (backends of type dir):
+		// e.g. to expose the namespace with rsync.
+		if b := blobstore.NamedBackend(n.Backend); b != nil {
+			v.LocalPath = blobstore.LocalPath(b, blobstore.AreaNamespaces, n.Path)
+		}
 	}
 	if aliases, err := dbstore.Find[namespace.Alias](m.Driver, AliasesColl,
 		dbcommon.Filter{"namespace_id": n.ID}, ""); err == nil {
@@ -425,6 +444,17 @@ type NamespaceSpec struct {
 	Visibility  string                  `json:"visibility" form:"visibility"`
 	Cache       *namespace.CacheOptions `json:"cache,omitempty"`
 	ACL         []acl.Entry             `json:"acl,omitempty"`
+	// Backend of the files (storage.namespace_backends, empty for the
+	// default backend).
+	Backend  string `json:"backend,omitempty" form:"backend"`
+	ReadOnly bool   `json:"read_only,omitempty" form:"read_only"`
+	// Dedicated bucket (S3 backends): managed or external, the bucket
+	// (managed: default from the template, external: name of the
+	// external bucket) and the redirect of the downloads to the bucket
+	// readable without token.
+	S3BucketMode   string `json:"s3_bucket_mode,omitempty" form:"s3_bucket_mode"`
+	S3Bucket       string `json:"s3_bucket,omitempty" form:"s3_bucket"`
+	S3PublicDirect bool   `json:"s3_public_direct,omitempty" form:"s3_public_direct"`
 }
 
 // CreateNamespace creates a namespace:
@@ -495,19 +525,56 @@ func (m *Manager) CreateNamespace(a Actor, spec NamespaceSpec, store blobstore.B
 			return nil, err
 		}
 	}
+	// Backend: the backends enabled for the organization.
+	if n.Backend, err = orgBackend(a, org, spec.Backend); err != nil {
+		return nil, err
+	}
+	n.ReadOnly = spec.ReadOnly
+	s3b, bucket, err := m.bucketSpec(spec, n)
+	if err != nil {
+		return nil, err
+	}
+	if s3b != nil {
+		// The managed buckets and the public direct are infrastructure:
+		// managers of the organization.
+		if !isManager && (spec.S3BucketMode == "managed" || spec.S3PublicDirect) {
+			return nil, wrap(ErrForbidden, "only the managers of the organization create managed or public buckets")
+		}
+		n.S3BucketMode, n.S3Bucket, n.S3PublicDirect = spec.S3BucketMode, bucket, spec.S3PublicDirect
+	}
 	if err := n.Validate(); err != nil {
 		return nil, wrap(ErrInvalid, "%s", err.Error())
 	}
+	ctx := context.Background()
+	undo := func() {}
+	if s3b != nil {
+		if undo, err = m.setupBucket(ctx, s3b, n); err != nil {
+			return nil, err
+		}
+	}
 
 	if err := dbstore.Insert(m.Driver, NamespacesColl, n.ID, n); err != nil {
+		undo()
 		if errors.Is(err, dbcommon.ErrDuplicate) {
 			return nil, wrap(ErrConflict, "namespace %s", n.Ref())
 		}
 		return nil, err
 	}
+	invalidateRoute(n.Path)
+	rollback := func(err error) (*NamespaceView, error) {
+		_ = m.Driver.DeleteDocument(NamespacesColl, n.ID)
+		invalidateRoute(n.Path)
+		undo()
+		return nil, err
+	}
 	if store != nil {
-		if err := store.EnsureDir(context.Background(), blobstore.AreaNamespaces, n.Path); err != nil {
-			return nil, err
+		if err := store.EnsureDir(ctx, blobstore.AreaNamespaces, n.Path); err != nil {
+			return rollback(err)
+		}
+	}
+	if s3b != nil {
+		if err := verifyPublic(ctx, s3b, n); err != nil {
+			return rollback(err)
 		}
 	}
 	v := m.namespaceView(a, n)
@@ -521,6 +588,12 @@ type NamespaceUpdate struct {
 	Visibility  *string                 `json:"visibility,omitempty"`
 	Cache       *namespace.CacheOptions `json:"cache,omitempty"`
 	ACL         *[]acl.Entry            `json:"acl,omitempty"`
+	// ReadOnly refuses (true) or allows (false) the changes of the
+	// files. The backend is changed only by a migration.
+	ReadOnly *bool `json:"read_only,omitempty"`
+	// S3PublicDirect enables or disables the redirect of the downloads
+	// to the dedicated bucket readable without token (managers).
+	S3PublicDirect *bool `json:"s3_public_direct,omitempty"`
 }
 
 func (m *Manager) saveNamespace(n *namespace.Namespace) error {
@@ -544,6 +617,18 @@ func (m *Manager) UpdateNamespace(a Actor, ref string, rc RefContext, u Namespac
 	if u.Cache != nil {
 		n.Cache = *u.Cache
 	}
+	if u.ReadOnly != nil {
+		n.ReadOnly = *u.ReadOnly
+	}
+	if u.Visibility != nil && *u.Visibility != namespace.VisibilityPublic && n.S3PublicDirect &&
+		(u.S3PublicDirect == nil || *u.S3PublicDirect) {
+		return nil, wrap(ErrConflict, "disable s3_public_direct before making the namespace private")
+	}
+	if u.S3PublicDirect != nil {
+		if err := m.setPublicDirect(a, n, *u.S3PublicDirect); err != nil {
+			return nil, err
+		}
+	}
 	if u.ACL != nil {
 		if n.ACL, err = m.validateEntries(n.OrgID, *u.ACL); err != nil {
 			return nil, err
@@ -565,6 +650,11 @@ func (m *Manager) DeleteNamespace(a Actor, ref string, rc RefContext, store blob
 	if err != nil {
 		return err
 	}
+	// The files of a read-only namespace (or in migration) aren't
+	// removed.
+	if !n.IsWritable() {
+		return readOnlyError(n)
+	}
 	aliases, err := dbstore.Find[namespace.Alias](m.Driver, AliasesColl,
 		dbcommon.Filter{"namespace_id": n.ID}, "")
 	if err != nil {
@@ -580,7 +670,23 @@ func (m *Manager) DeleteNamespace(a Actor, ref string, rc RefContext, store blob
 			return err
 		}
 	}
-	return m.Driver.DeleteDocument(NamespacesColl, n.ID)
+	if err := m.Driver.DeleteDocument(NamespacesColl, n.ID); err != nil {
+		return err
+	}
+	invalidateRoute(n.Path)
+	// The managed bucket is removed with the namespace (the external
+	// buckets aren't changed: only the files of the namespace).
+	if n.S3BucketMode == blobstore.BucketManaged {
+		if r := blobstore.Router(); r != nil {
+			if s := r.S3(n.Backend); s != nil {
+				if err := s.RemoveBucket(context.Background(), n.S3Bucket); err != nil {
+					logrus.WithFields(logrus.Fields{"component": "namespaces", "bucket": n.S3Bucket,
+						"error": err.Error()}).Warn("Error on remove the bucket of the namespace")
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------

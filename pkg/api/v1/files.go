@@ -159,12 +159,18 @@ func (f *files) serveNamespace(c *context.Context, n *namespace.Namespace, file 
 		c.NotFound()
 		return
 	}
-	static.ServeObject(c, f.h.Backend(), blobstore.AreaNamespaces, path.Join(n.Path, file),
-		static.ObjectOptions{
-			AllowPresign: true,
-			CacheControl: n.CacheControl("/"+file, f.h.Config().GetStorage().NamespaceCacheTTL),
-			SymlinkURL:   f.symlinkURL(NamespacesPath, n.Path),
-		})
+	opts := static.ObjectOptions{
+		AllowPresign: true,
+		CacheControl: n.CacheControl("/"+file, f.h.Config().GetStorage().NamespaceCacheTTL),
+		SymlinkURL:   f.symlinkURL(NamespacesPath, n.Path),
+	}
+	if n.S3PublicDirect {
+		// Downloads from the public dedicated bucket (no token).
+		if r := blobstore.Router(); r != nil {
+			opts.PublicURL = func(key string) string { return r.PublicURL(blobstore.AreaNamespaces, key) }
+		}
+	}
+	static.ServeObject(c, f.h.Backend(), blobstore.AreaNamespaces, path.Join(n.Path, file), opts)
 }
 
 // namespace serves /namespace/<namespace path>/<file>.

@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -122,10 +124,37 @@ func NewBackend(cfg *setting.StorageConfig) (Backend, error) {
 
 var (
 	defaultBackend Backend
-	defaultMutex   sync.Mutex
+	// baseBackend is the default backend without the router and the
+	// wrappers (e.g. quotas).
+	baseBackend   Backend
+	defaultRouter *RouterBackend
+	defaultMutex  sync.Mutex
 )
 
-// Setup initializes the default backend used by the server.
+var backendNameRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
+// newNamespaceBackend creates an additional backend of the namespaces.
+func newNamespaceBackend(name string, c setting.NamespaceBackendConfig) (Backend, error) {
+	if !backendNameRegex.MatchString(name) || name == DefaultBackendName {
+		return nil, fmt.Errorf("invalid name of the namespace backend %q", name)
+	}
+	switch c.Type {
+	case "", BackendDir:
+		if c.Path == "" || !filepath.IsAbs(c.Path) {
+			return nil, fmt.Errorf("namespace backend %s: the path must be absolute", name)
+		}
+		return NewDirBackend(map[Area]string{AreaNamespaces: c.Path}), nil
+	case BackendS3:
+		s3cfg := c.S3
+		return NewS3Backend(&s3cfg)
+	}
+	return nil, fmt.Errorf("namespace backend %s: invalid type %s", name, c.Type)
+}
+
+// Setup initializes the default backend used by the server. With the
+// additional backends of the namespaces (storage.namespace_backends)
+// the backend is a router (see Router): the lookup of the backend of the
+// namespaces is set with SetRouteLookup.
 func Setup(cfg *setting.Config) (Backend, error) {
 	defaultMutex.Lock()
 	defer defaultMutex.Unlock()
@@ -133,8 +162,78 @@ func Setup(cfg *setting.Config) (Backend, error) {
 	if err != nil {
 		return nil, err
 	}
+	baseBackend = b
+	backends := map[string]Backend{}
+	// Two backends on the same directory would share (and remove on a
+	// migration) the same files.
+	roots := map[string]string{}
+	if p := LocalPath(b, AreaNamespaces, ""); p != "" {
+		roots[filepath.Clean(p)] = DefaultBackendName
+	}
+	for name, c := range cfg.GetStorage().NamespaceBackends {
+		nb, err := newNamespaceBackend(name, c)
+		if err != nil {
+			return nil, err
+		}
+		if p := LocalPath(nb, AreaNamespaces, ""); p != "" {
+			if other, dup := roots[filepath.Clean(p)]; dup {
+				return nil, fmt.Errorf("the namespace backends %s and %s use the same directory %s", name, other, p)
+			}
+			roots[filepath.Clean(p)] = name
+		}
+		backends[name] = nb
+	}
+	// The router resolves the backend (and the dedicated bucket) of the
+	// namespaces: without additional backends and dedicated buckets it
+	// uses always the default backend.
+	defaultRouter = NewRouterBackend(b, backends, nil)
+	b = defaultRouter
 	defaultBackend = b
 	return b, nil
+}
+
+// Router returns the router of the backends (nil before Setup).
+func Router() *RouterBackend {
+	defaultMutex.Lock()
+	defer defaultMutex.Unlock()
+	return defaultRouter
+}
+
+// NamedBackend returns the backend of a namespace (the default for an
+// empty name): nil if it doesn't exist.
+func NamedBackend(name string) Backend {
+	defaultMutex.Lock()
+	defer defaultMutex.Unlock()
+	if defaultRouter != nil {
+		return defaultRouter.Named(name)
+	}
+	if name == "" || name == DefaultBackendName {
+		return baseBackend
+	}
+	return nil
+}
+
+// SetRouteLookup sets the lookup of the backend of the namespaces.
+func SetRouteLookup(l RouteLookup) {
+	defaultMutex.Lock()
+	defer defaultMutex.Unlock()
+	if defaultRouter != nil {
+		defaultRouter.Lookup = l
+	}
+}
+
+// LocalPath returns the path on the filesystem of a key of a directory
+// backend (empty for the other backends).
+func LocalPath(b Backend, area Area, key string) string {
+	d, ok := b.(*DirBackend)
+	if !ok {
+		return ""
+	}
+	root, k, err := d.resolve(area, key)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, filepath.FromSlash(k))
 }
 
 // Default returns the backend initialized by Setup().

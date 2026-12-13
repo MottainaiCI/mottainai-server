@@ -216,6 +216,15 @@ func (s *Server) registerInstance() {
 		"id_file":  opts.IDFile,
 		"new_id":   created,
 	}).Info("Server instance registered")
+	// The backends must be the same on all the instances (a namespace
+	// stores only the name of its backend).
+	if diff, err := reg.CheckStorage(); err != nil {
+		s.log().WithField("error", err.Error()).Warn("Failed to compare the storage with the other instances")
+	} else {
+		for _, d := range diff {
+			s.log().WithField("component", "storage").Warn("Storage different from another instance: " + d)
+		}
+	}
 
 	_, err = s.Core.Runner.AddJob("server_instance_heartbeat",
 		time.Now().Add(instances.HeartbeatInterval), instances.HeartbeatInterval, true,

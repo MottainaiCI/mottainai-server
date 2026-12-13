@@ -151,6 +151,14 @@ var Schema schema.RouteGenerator = &schema.APIRouteGenerator{
 		"archive_upload": post("/namespaces/:id/archive"),
 		// Export with a specfile of tar-formers (filters and renames).
 		"archive_export": postJSON("/namespaces/:id/archive/export"),
+		// Migration of the files to another backend (managers of the
+		// organization): {backend, delete_source}; the namespace is
+		// read-only during the migration. DELETE cancels a failed
+		// migration (?force=true also a running one).
+		"migrate":        postJSON("/namespaces/:id/migrate"),
+		"migrate_cancel": del("/namespaces/:id/migrate"),
+		// Backends available for the namespaces (default first).
+		"backends": get("/namespace-backends"),
 		// Quota of the namespace: {limit: "10G"}
 		"quota":        get("/namespaces/:id/quota"),
 		"quota_set":    putJSON("/namespaces/:id/quota"),
@@ -192,6 +200,11 @@ var Schema schema.RouteGenerator = &schema.APIRouteGenerator{
 		"set_member": putJSON("/orgs/:org/members"),
 		// Managers of the organization (visible to the members).
 		"managers": get("/orgs/:org/managers"),
+		// Backends of the namespaces usable by the organization (form of
+		// creation of the namespaces) and their configuration
+		// (superadmins): {backends: [...], default}.
+		"namespace_backends":     get("/orgs/:org/namespace-backends"),
+		"namespace_backends_set": putJSON("/orgs/:org/namespace-backends"),
 		// Audit trail of the organization (managers): ?user_id=&action=
 		// &source=&resource=&resource_id=&task_id=&search=&page=&page_size=
 		"audit": get("/orgs/:org/audit"),

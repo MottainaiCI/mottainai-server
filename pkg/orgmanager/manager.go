@@ -260,6 +260,9 @@ func (m *Manager) saveOrganization(org *organization.Organization) error {
 		"projects":    org.Projects,
 		"members":     org.Members,
 		"managers":    org.Managers,
+		// Backends of the namespaces (superadmins).
+		"namespace_backends":        org.NamespaceBackends,
+		"namespace_backend_default": org.NamespaceBackendDefault,
 	})
 }
 

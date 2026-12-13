@@ -104,6 +104,8 @@ func Classic(config *setting.Config) *Mottainai {
 	}
 
 	store, err := blobstore.Setup(config)
+	// Backend of the namespaces (storage.namespace_backends).
+	blobstore.SetRouteLookup(orgmanager.NewManager(database.DBInstance.Driver).NamespaceRouteByPath)
 	if err != nil {
 		logger.WithFields(logrus.Fields{
 			"component": "core",

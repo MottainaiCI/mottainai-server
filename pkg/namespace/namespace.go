@@ -120,6 +120,27 @@ type Operation struct {
 	Time   string `json:"time"`
 }
 
+// Status of a migration.
+const (
+	MigrationRunning = "running"
+	MigrationFailed  = "failed"
+)
+
+// Migration is the move of the files of a namespace to another backend.
+type Migration struct {
+	From         string `json:"from"`
+	To           string `json:"to"`
+	Status       string `json:"status"`
+	Error        string `json:"error,omitempty"`
+	DeleteSource bool   `json:"delete_source,omitempty"`
+	By           string `json:"by"`
+	StartedTime  string `json:"started_time"`
+}
+
+// IsWritable returns false for the read-only namespaces and during a
+// migration.
+func (n *Namespace) IsWritable() bool { return !n.ReadOnly && n.Migration == nil }
+
 type Namespace struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -147,6 +168,25 @@ type Namespace struct {
 	ACL []acl.Entry `json:"acl"`
 
 	Cache CacheOptions `json:"cache"`
+
+	// Backend of the files (storage.namespace_backends): empty for the
+	// default backend. Changed only by a migration.
+	Backend string `json:"backend,omitempty"`
+	// ReadOnly refuses the changes of the files (set by the
+	// administrators). The namespace is read-only also during a
+	// migration.
+	ReadOnly bool `json:"read_only,omitempty"`
+	// Migration of the files to another backend (running or failed).
+	Migration *Migration `json:"migration,omitempty"`
+
+	// Dedicated bucket on a S3 backend: managed (created by Mottainai)
+	// or external (an existing bucket of storage.s3.namespace_buckets.
+	// external, by name). Set on creation.
+	S3BucketMode string `json:"s3_bucket_mode,omitempty"`
+	S3Bucket     string `json:"s3_bucket,omitempty"`
+	// S3PublicDirect redirects the downloads to the dedicated bucket
+	// readable without token (only public namespaces).
+	S3PublicDirect bool `json:"s3_public_direct,omitempty"`
 
 	LastOperation *Operation `json:"last_operation,omitempty"`
 	CreatedTime   string     `json:"created_time,omitempty"`
@@ -223,6 +263,10 @@ func (n *Namespace) Validate() error {
 		if err := e.Validate(); err != nil {
 			return err
 		}
+	}
+	// A bucket readable without token only for the public namespaces.
+	if n.S3PublicDirect && (n.Visibility != VisibilityPublic || n.S3BucketMode == "") {
+		return fmt.Errorf("s3_public_direct requires a public namespace with a dedicated bucket")
 	}
 	return n.Cache.Validate()
 }

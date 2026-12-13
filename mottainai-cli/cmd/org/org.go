@@ -47,6 +47,7 @@ The projects of an organization are managed with ` + "`mottainai-cli project`" +
 		newIntegrationsCommand(config),
 		newManagersCommand(config),
 		newAuditCommand(config),
+		newNamespaceBackendsCommand(config),
 	)
 	return cmd
 }

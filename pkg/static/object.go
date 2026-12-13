@@ -24,9 +24,13 @@ import (
 type ObjectOptions struct {
 	// Cache-Control header (empty to omit it).
 	CacheControl string
-	// Redirect to a presigned URL of the backend when configured
-	// (storage.s3.presigned_ttl_sec).
+	// Redirect to a presigned URL of the backend when the backend
+	// enables it (presigned_ttl_sec of the S3 backend).
 	AllowPresign bool
+	// PublicURL returns the URL of the object readable without token
+	// (public dedicated buckets of the namespaces): the client is
+	// redirected there.
+	PublicURL func(key string) string
 	// IndexFile served for the directories (index.html when empty).
 	IndexFile string
 	// Fallback backend used when the object doesn't exist (the local
@@ -112,13 +116,19 @@ func ServeObject(ctx *context.Context, store blobstore.Backend, area blobstore.A
 		return
 	}
 
-	if opt.AllowPresign && store.Type() == blobstore.BackendS3 {
-		if ttl := ctx.Config().GetStorage().GetS3().PresignedTTLSec; ttl > 0 {
-			url, err := store.PresignGet(req.Context(), area, key, time.Duration(ttl)*time.Second)
-			if err == nil && url != "" {
-				http.Redirect(ctx.Response(), req, url, http.StatusTemporaryRedirect)
-				return
-			}
+	if opt.PublicURL != nil {
+		if url := opt.PublicURL(key); url != "" {
+			http.Redirect(ctx.Response(), req, url, http.StatusTemporaryRedirect)
+			return
+		}
+	}
+	if opt.AllowPresign {
+		// The backend of the object decides (presigned_ttl_sec 0: the
+		// download is proxied by the server).
+		url, err := store.PresignGet(req.Context(), area, key, 0)
+		if err == nil && url != "" {
+			http.Redirect(ctx.Response(), req, url, http.StatusTemporaryRedirect)
+			return
 		}
 	}
 

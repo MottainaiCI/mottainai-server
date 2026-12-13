@@ -1464,6 +1464,103 @@ namespace. The report (`copied`, `deleted`, `unchanged`, `skipped`) is
 returned by the API; `dry_run` computes it without changes. The last
 operation (type, source, user, time) is recorded in the namespace.
 
+### Backends of the namespaces
+
+A namespace stores its files on the default backend (`storage.type`) or
+on an additional backend chosen at the creation, e.g. the critical
+namespaces on the S3 cluster (redundancy and backup policies of the
+object store) and the less critical ones on a local directory, exposed
+also with rsync:
+
+```yaml
+storage:
+  type: s3
+  s3: { ... }
+  namespace_backends:
+    local:
+      type: dir                      # dir or s3 (with s3: {...})
+      path: /srv/mottainai/namespaces-local
+```
+
+```bash
+# superadmin: backends of the platform and backends of an organization
+$ mottainai-cli namespace backends
+$ mottainai-cli org namespace-backends acme --set default --set local --default local
+# users: backends of the organization (form of creation of the dashboard)
+$ mottainai-cli org namespace-backends acme
+$ mottainai-cli namespace --org acme --project ci create scratch --scope project --backend local
+$ mottainai-cli namespace --org acme --project ci show scratch    # backend, local_path
+```
+
+* **Backends of an organization**: the superadmins enable the backends
+  usable by an organization and its default backend (`PUT
+  /api/v1/orgs/:org/namespace-backends {"backends": [...], "default"}`);
+  without configuration an organization uses only the default backend. A
+  namespace created without backend uses the default of its organization.
+  `GET /api/v1/orgs/:org/namespace-backends` returns to the users of the
+  organization the backends of the form of creation (name, type, default,
+  presign, managed buckets, `s3_public_direct`, external buckets; the
+  paths and the endpoints only to the superadmins);
+  `GET /api/v1/namespace-backends` returns all the backends
+  (superadmins).
+* **Same backends on all the instances**: a namespace stores only the name
+  of its backend. At the start every instance compares its storage
+  (types, directories, endpoints, buckets, prefixes, external buckets;
+  no credentials) with the configuration registered by the other running
+  instances and logs the differences, also in `storage_warnings` of
+  `GET /api/v1/instances/:id` (a different directory could be the same
+  shared filesystem on another mount point, a different endpoint the same
+  service on another network).
+
+* The files of a `dir` backend are plain files in
+  `<path>/<org>/<project>/ns/<name>` (user namespaces:
+  `<path>/<org>/<project>/users/<user>/<name>`): the administrators of
+  the namespace see the directory in `local_path` (e.g. for a module of
+  rsyncd; exclude the temporary files `.mottainai-upload-*`). With more
+  instances of the server the directory must be on a filesystem shared by
+  all the instances (NFS, distributed filesystem).
+* The artefacts and the storages use always the default backend. The
+  copies between backends (tag/append of the artefacts, sync and clone
+  between namespaces of different backends) stream the files through the
+  server; on the same backend they are server side.
+* The backend of a namespace is resolved from the path of the files and
+  cached for one minute: a namespace created on an instance is seen by
+  the other instances at most after the cache.
+* The quotas of the providers of filesystem (zfs, btrfs, xfs) apply only
+  to the directories of the default backend: use the `app` provider with
+  additional backends.
+* Two backends can't use the same directory.
+
+**Read-only**: `PUT /api/v1/namespaces/:id {"read_only": true}`
+(`namespace update --read-only`, administrators of the namespace)
+refuses the changes of the files (uploads, removals, tag/append of the
+tasks, sync/clone as destination) and the removal of the namespace; the
+reads and the downloads continue. The block is immediate on all the
+instances (the namespace is read at every request).
+
+**Migration** to another backend (managers of the organization):
+
+```bash
+$ mottainai-cli namespace --org acme --project ci migrate scratch default --delete-source
+$ mottainai-cli namespace --org acme --project ci show scratch    # migration: running/failed
+$ mottainai-cli namespace --org acme --project ci migrate scratch --cancel [--force]
+```
+
+The namespace becomes read-only, the files are copied in background on
+the new backend (a clean copy), then the backend of the namespace changes
+and the namespace is writable again. With `delete_source` the files are
+removed from the previous backend after two minutes (the other instances
+stop reading them). A failed migration leaves the namespace read-only
+with the error: start it again or cancel it (the partial copy is
+removed); `--force` cancels also a migration still `running` interrupted
+by a restart of the server.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/v1/namespace-backends` | backends of the namespaces (default first) |
+| POST | `/api/v1/namespaces/:id/migrate` | `{"backend", "delete_source"}`: start the migration (202) |
+| DELETE | `/api/v1/namespaces/:id/migrate` | cancel a failed migration (`?force=true` also a running one) |
+
 ### Files, ETag and CDN
 
 The files are served at `<prefix>/namespace/<namespace path>/<file>` (and
@@ -1666,6 +1763,72 @@ operations compare the hashes without downloading the objects; the
 objects uploaded by other tools get the metadata the first time that their
 checksum is needed. The ETag served to the clients is the sha256, so it's
 stable across copies, tags and syncs.
+
+### Presigned URLs and STS
+
+With `presigned_ttl_sec: 0` (default) the server proxies all the
+downloads: the clients talk only with Mottainai and the S3 service could
+stay on an internal network. With `presigned_ttl_sec > 0` (per backend:
+`storage.s3` and every S3 backend of `storage.namespace_backends`) the
+server checks the permissions and redirects (307) the client to a
+presigned URL valid for the TTL, for that object, read only:
+
+* `presign_endpoint` (`presign_use_ssl`): the host of the URLs when the
+  clients reach the service with another host or domain (SigV4 signs the
+  host): it must route to the same S3 service keeping the `Host` header
+  (path style; with virtual host style on Ceph add the host to the
+  zonegroup). The signature is local (no request to that host).
+* `sts`: the URLs are signed with the temporary credentials of a role
+  (`AssumeRole`, supported by Ceph RGW, RustFS and MinIO/Silo; RustFS
+  requires a custom STS endpoint) instead of the credentials of the
+  backend: the URL contains only the temporary access key and
+  `X-Amz-Security-Token`. The credentials are cached and renewed before
+  the expiration (`duration` > `presigned_ttl_sec`). When STS isn't
+  available the download is proxied: the credentials of the backend are
+  never used in their place.
+
+### Dedicated buckets of the namespaces and s3_public_direct
+
+A namespace on a S3 backend can store its files on a dedicated bucket
+(`s3_bucket_mode`):
+
+* `managed`: the bucket is created by Mottainai (name from
+  `namespace_buckets.bucket_template` or `s3_bucket`; an existing bucket
+  is refused) and removed with the namespace;
+* `external`: an existing bucket (with an optional prefix and optional
+  credentials) declared in `namespace_buckets.external` and selected by
+  name (`s3_bucket`): Mottainai never creates, changes or removes it,
+  it writes only the files of the namespace (removed with the namespace).
+
+The files are stored at the root of the bucket (or of the prefix) with
+the path relative to the namespace. A bucket (and an external bucket)
+belongs to a namespace; the external buckets can't overlap.
+
+`s3_public_direct` (public namespaces with a dedicated bucket, backends
+with `namespace_buckets.public_direct`) redirects the downloads (307) to
+the bucket readable without token: `<public_url>/<bucket>/<file>` for the
+managed buckets, the `public_url` of the external bucket (or
+`<public_url>/<bucket>/<prefix>/<file>`). On the managed buckets
+Mottainai applies (and removes) the anonymous read policy (`s3:GetObject`,
+no listing; RustFS refuses it with the Public Access Block); the external
+buckets must be already public (`public: true`). With
+`verify_public` (default) the bucket is checked with an anonymous request
+on creation. The uploads and the API pass always from the server; the
+Cache-Control of the namespace isn't applied to the redirected downloads.
+A namespace with `s3_public_direct` can't become private: disable it
+first (`PUT {"visibility": "private", "s3_public_direct": false}`).
+
+```bash
+$ mottainai-cli namespace --org acme --project ci create site --scope project --visibility public \
+    --backend public --s3-bucket-mode managed --s3-public-direct
+$ mottainai-cli namespace --org acme --project ci create www --scope project --visibility public \
+    --backend public --s3-bucket-mode external --s3-bucket site --s3-public-direct
+$ mottainai-cli namespace --org acme --project ci update site --s3-public-direct=false
+```
+
+The managed buckets and `s3_public_direct` are created by the managers of
+the organization. The namespaces with a dedicated bucket aren't migrated
+to other backends: create a new namespace and sync the files.
 
 ### A bucket per organization
 

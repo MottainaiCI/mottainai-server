@@ -25,6 +25,12 @@ type Organization struct {
 	Members []string `json:"members" form:"members"`
 	// Managers administer the organization and all its projects.
 	Managers []string `json:"managers" form:"managers"`
+
+	// Backends of the namespaces usable by the organization (set by the
+	// superadmins; empty: only the default backend) and the backend of
+	// the namespaces created without backend.
+	NamespaceBackends       []string `json:"namespace_backends,omitempty" form:"namespace_backends"`
+	NamespaceBackendDefault string   `json:"namespace_backend_default,omitempty" form:"namespace_backend_default"`
 }
 
 func (org *Organization) AddManager(s string) {

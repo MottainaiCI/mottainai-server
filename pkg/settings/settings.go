@@ -133,6 +133,23 @@ type StorageConfig struct {
 
 	// Quotas of the directories of organizations and namespaces.
 	Quota QuotaConfig `mapstructure:"quota" json:"quota,omitempty" yaml:"quota,omitempty"`
+
+	// Additional backends of the namespaces (name -> backend): a
+	// namespace created with a backend stores its files there (e.g. the
+	// critical namespaces on the default S3 backend, the others on a
+	// local directory exposed with rsync). The other areas and the
+	// namespaces without a backend use the default backend (type).
+	NamespaceBackends map[string]NamespaceBackendConfig `mapstructure:"namespace_backends" json:"namespace_backends,omitempty" yaml:"namespace_backends,omitempty"`
+}
+
+// NamespaceBackendConfig is an additional backend of the namespaces.
+type NamespaceBackendConfig struct {
+	// dir or s3
+	Type string `mapstructure:"type" json:"type" yaml:"type"`
+	// Root directory of the namespaces (type dir).
+	Path string `mapstructure:"path" json:"path,omitempty" yaml:"path,omitempty"`
+	// S3 options (type s3).
+	S3 S3Config `mapstructure:"s3" json:"s3,omitempty" yaml:"s3,omitempty"`
 }
 
 // StorageEncryptionDKA contains the Argon2id (derived key) options.
@@ -164,8 +181,82 @@ type S3Config struct {
 	BucketPerOrg bool   `mapstructure:"bucket_per_org" json:"bucket_per_org,omitempty" yaml:"bucket_per_org,omitempty"`
 	BucketPrefix string `mapstructure:"bucket_prefix" json:"bucket_prefix,omitempty" yaml:"bucket_prefix,omitempty"`
 	// When > 0 downloads are served through a presigned URL valid for N seconds
-	// instead of being proxied by the server.
+	// instead of being proxied by the server (the clients must reach the
+	// endpoint: with 0 the server proxies all the downloads and the S3
+	// service could stay on an internal network).
 	PresignedTTLSec int `mapstructure:"presigned_ttl_sec" json:"presigned_ttl_sec,omitempty" yaml:"presigned_ttl_sec,omitempty"`
+
+	// Endpoint (host[:port]) of the presigned URLs when the clients reach
+	// the service with another host (public domain, other network): the
+	// URLs are signed for this host (SigV4 signs the host). It must route
+	// to the same S3 service. Default: endpoint.
+	PresignEndpoint string `mapstructure:"presign_endpoint" json:"presign_endpoint,omitempty" yaml:"presign_endpoint,omitempty"`
+	PresignUseSSL   *bool  `mapstructure:"presign_use_ssl" json:"presign_use_ssl,omitempty" yaml:"presign_use_ssl,omitempty"`
+
+	// STS: the presigned URLs are signed with temporary credentials of a
+	// role (AssumeRole) instead of the credentials of the backend.
+	STS S3STSConfig `mapstructure:"sts" json:"sts,omitempty" yaml:"sts,omitempty"`
+
+	// Base URL reachable by the clients of the managed public buckets of
+	// the namespaces (<public_url>/<bucket>/<file>), e.g. a CDN.
+	PublicURL string `mapstructure:"public_url" json:"public_url,omitempty" yaml:"public_url,omitempty"`
+
+	// Dedicated buckets of the namespaces (managed or external).
+	NamespaceBuckets S3NamespaceBucketsConfig `mapstructure:"namespace_buckets" json:"namespace_buckets,omitempty" yaml:"namespace_buckets,omitempty"`
+}
+
+// S3STSConfig configures the temporary credentials of the presigned
+// URLs (AWS STS AssumeRole, supported by Ceph RGW, RustFS, MinIO/Silo).
+type S3STSConfig struct {
+	Enable bool `mapstructure:"enable" json:"enable,omitempty" yaml:"enable,omitempty"`
+	// STS endpoint (URL): default the S3 endpoint.
+	Endpoint string `mapstructure:"endpoint" json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+	RoleARN  string `mapstructure:"role_arn" json:"role_arn,omitempty" yaml:"role_arn,omitempty"`
+	// Duration of the temporary credentials (Go duration, default 1h):
+	// it must be greater than presigned_ttl_sec.
+	Duration string `mapstructure:"duration" json:"duration,omitempty" yaml:"duration,omitempty"`
+	// Optional inline policy that restricts the role (e.g. s3:GetObject).
+	Policy string `mapstructure:"policy" json:"policy,omitempty" yaml:"policy,omitempty"`
+}
+
+// S3NamespaceBucketsConfig configures the dedicated buckets of the
+// namespaces: managed (created by Mottainai) or external (existing
+// buckets used as they are).
+type S3NamespaceBucketsConfig struct {
+	// Managed allows the buckets created by Mottainai (name from the
+	// template or explicit).
+	Managed        bool   `mapstructure:"managed" json:"managed,omitempty" yaml:"managed,omitempty"`
+	BucketTemplate string `mapstructure:"bucket_template" json:"bucket_template,omitempty" yaml:"bucket_template,omitempty"`
+	// PublicDirect allows the namespaces s3_public_direct: the downloads
+	// are redirected to the bucket readable without token.
+	PublicDirect bool `mapstructure:"public_direct" json:"public_direct,omitempty" yaml:"public_direct,omitempty"`
+	// VerifyPublic checks with an anonymous request that the bucket is
+	// really readable (default true).
+	VerifyPublic *bool `mapstructure:"verify_public" json:"verify_public,omitempty" yaml:"verify_public,omitempty"`
+	// External buckets usable by the namespaces (name -> bucket).
+	External map[string]S3ExternalBucket `mapstructure:"external" json:"external,omitempty" yaml:"external,omitempty"`
+}
+
+// IsVerifyPublic returns true if the public buckets are verified.
+func (c S3NamespaceBucketsConfig) IsVerifyPublic() bool {
+	return c.VerifyPublic == nil || *c.VerifyPublic
+}
+
+// S3ExternalBucket is an existing bucket (not administered by
+// Mottainai) usable by the namespaces.
+type S3ExternalBucket struct {
+	// Bucket name (default the name of the entry).
+	Bucket string `mapstructure:"bucket" json:"bucket,omitempty" yaml:"bucket,omitempty"`
+	// Prefix of the objects inside the bucket.
+	Prefix string `mapstructure:"prefix" json:"prefix,omitempty" yaml:"prefix,omitempty"`
+	// URL of the prefix reachable by the clients (public buckets).
+	PublicURL string `mapstructure:"public_url" json:"public_url,omitempty" yaml:"public_url,omitempty"`
+	// Credentials of the bucket (default the credentials of the backend).
+	AccessKey string `mapstructure:"access_key" json:"access_key,omitempty" yaml:"access_key,omitempty"`
+	SecretKey string `mapstructure:"secret_key" json:"secret_key,omitempty" yaml:"secret_key,omitempty"`
+	Region    string `mapstructure:"region" json:"region,omitempty" yaml:"region,omitempty"`
+	// Public: the bucket (prefix) is readable without token.
+	Public bool `mapstructure:"public" json:"public,omitempty" yaml:"public,omitempty"`
 }
 
 type DatabaseConfig struct {

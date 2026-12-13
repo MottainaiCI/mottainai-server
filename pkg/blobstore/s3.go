@@ -24,6 +24,7 @@ import (
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	logrus "github.com/sirupsen/logrus"
 )
 
 type S3Backend struct {
@@ -37,8 +38,24 @@ type S3Backend struct {
 	BucketPerOrg bool
 	BucketPrefix string
 
+	// Root is set on the views of the dedicated buckets of the namespaces
+	// (see NamespaceView): the key of the namespace whose files are
+	// stored in <Bucket>/<Prefix>/<path relative to Root>.
+	Root string
+
+	// Configuration (dedicated buckets, presign, STS).
+	cfg *setting.S3Config
+	// Presign of the downloads (0: disabled, the server proxies).
+	presignTTL time.Duration
+	presign    *presigner
+	// Base URL of the files of a public dedicated bucket (views).
+	publicBase string
+	// Operations on the bucket policies (replaced by the tests).
+	setPolicy func(ctx context.Context, bucket, policy string) error
+
 	bucketsMutex sync.Mutex
 	buckets      map[string]bool
+	views        map[string]*minio.Client
 }
 
 func NewS3Backend(cfg *setting.S3Config) (*S3Backend, error) {
@@ -83,6 +100,9 @@ func NewS3Backend(cfg *setting.S3Config) (*S3Backend, error) {
 	}
 	if ans.BucketPerOrg && ans.BucketPrefix == "" {
 		ans.BucketPrefix = "mottainai-"
+	}
+	if err := ans.setup(cfg); err != nil {
+		return nil, err
 	}
 
 	if cfg.CreateBucket {
@@ -211,6 +231,15 @@ func (s *S3Backend) objectKey(area Area, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if s.Root != "" {
+		// Dedicated bucket of a namespace: the path relative to the
+		// namespace (the whole bucket/prefix for the namespace).
+		rel, err := s.relative(k)
+		if err != nil {
+			return "", err
+		}
+		return strings.Trim(path.Join(s.Prefix, rel), "/"), nil
+	}
 	if s.Prefix != "" {
 		return path.Join(s.Prefix, string(area), k), nil
 	}
@@ -222,6 +251,10 @@ func (s *S3Backend) dirKey(area Area, prefix string) (string, error) {
 	k, err := s.objectKey(area, prefix)
 	if err != nil {
 		return "", err
+	}
+	if k == "" {
+		// Root of a dedicated bucket without prefix: the whole bucket.
+		return "", nil
 	}
 	return strings.TrimSuffix(k, "/") + "/", nil
 }
@@ -368,6 +401,10 @@ func (s *S3Backend) Stat(ctx context.Context, area Area, key string) (*ObjectInf
 	if err != nil {
 		return nil, err
 	}
+	if k == "" {
+		// The root of a dedicated bucket is a directory.
+		return nil, ErrNotFound
+	}
 	b, exists, err := s.readBucket(ctx, area, key)
 	if err != nil {
 		return nil, err
@@ -490,9 +527,11 @@ func (s *S3Backend) Delete(ctx context.Context, area Area, prefix string) error 
 	if err != nil || !exists {
 		return err
 	}
-	err = s.Client.RemoveObject(ctx, b, ok, minio.RemoveObjectOptions{})
-	if err != nil && !isNotFound(err) {
-		return err
+	if ok != "" {
+		err = s.Client.RemoveObject(ctx, b, ok, minio.RemoveObjectOptions{})
+		if err != nil && !isNotFound(err) {
+			return err
+		}
 	}
 
 	// Remove the tree
@@ -573,6 +612,10 @@ func (s *S3Backend) EnsureDir(ctx context.Context, area Area, prefix string) err
 	if err != nil {
 		return err
 	}
+	if p == "" {
+		// Root of a dedicated bucket: the bucket exists.
+		return nil
+	}
 	b, err := s.bucket(ctx, area, prefix, true)
 	if err != nil {
 		return err
@@ -582,13 +625,31 @@ func (s *S3Backend) EnsureDir(ctx context.Context, area Area, prefix string) err
 	return err
 }
 
+// PresignGet returns a presigned URL of the object when the backend
+// enables the presign (presigned_ttl_sec > 0; ttl <= 0 uses it). The URL
+// is signed for presign_endpoint and, with STS, with the temporary
+// credentials of the role: when they aren't available the URL isn't
+// returned (the server proxies the download), the credentials of the
+// backend are never used in their place.
 func (s *S3Backend) PresignGet(ctx context.Context, area Area, key string, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = s.presignTTL
+	}
+	if ttl <= 0 || s.presign == nil {
+		return "", nil
+	}
 	k, err := s.objectKey(area, key)
 	if err != nil {
 		return "", err
 	}
 	b, _ := s.bucket(ctx, area, key, false)
-	u, err := s.Client.PresignedGetObject(ctx, b, k, ttl, url.Values{})
+	client, err := s.presign.client(ttl)
+	if err != nil {
+		logrus.WithFields(logrus.Fields{"component": "blobstore", "error": err.Error()}).
+			Warn("Presigned URL not available: the download is proxied")
+		return "", nil
+	}
+	u, err := client.PresignedGetObject(ctx, b, k, ttl, url.Values{})
 	if err != nil {
 		return "", err
 	}

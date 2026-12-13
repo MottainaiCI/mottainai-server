@@ -65,6 +65,8 @@ func Register(h *api.Handler) {
 	}), reqSignIn)
 	r("set_member").ToEcho(g, jsonForm(SetOrganizationMember), reqSignIn)
 	r("managers").ToEcho(g, context.DB(ListOrganizationManagers), reqSignIn)
+	r("namespace_backends").ToEcho(g, context.DB(ListOrganizationBackends), reqSignIn)
+	r("namespace_backends_set").ToEcho(g, jsonForm(SetOrganizationBackends), reqSignIn)
 	r("suggest").ToEcho(g, context.DB(SuggestOrganizations), reqSignIn)
 	r("audit").ToEcho(g, context.DB(ListOrganizationAudit), reqSignIn)
 
@@ -156,6 +158,24 @@ func ListOrganizations(ctx *context.Context, db *database.Database) {
 // GET /api/v1/suggest/orgs?q=&limit=&all=
 func SuggestOrganizations(ctx *context.Context, db *database.Database) {
 	l, err := manager(db).SuggestOrganizations(actor(ctx), userapi.SuggestOptions(ctx, db))
+	reply(ctx, l, err)
+}
+
+// ListOrganizationBackends returns the backends of the namespaces usable
+// by the organization (form of creation of the namespaces).
+//
+// GET /api/v1/orgs/:org/namespace-backends
+func ListOrganizationBackends(ctx *context.Context, db *database.Database) {
+	l, err := manager(db).OrganizationBackends(actor(ctx), ctx.Param("org"))
+	reply(ctx, l, err)
+}
+
+// SetOrganizationBackends sets the backends of the namespaces usable by
+// the organization (superadmins).
+//
+// PUT /api/v1/orgs/:org/namespace-backends
+func SetOrganizationBackends(f orgmanager.OrganizationBackendsSpec, ctx *context.Context, db *database.Database) {
+	l, err := manager(db).SetOrganizationBackends(actor(ctx), ctx.Param("org"), f)
 	reply(ctx, l, err)
 }
 

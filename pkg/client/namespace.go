@@ -57,6 +57,8 @@ type NamespaceView struct {
 	Ref        string   `json:"ref"`
 	Permission string   `json:"permission"`
 	Aliases    []string `json:"aliases"`
+	// Directory of the files (backends of type dir, administrators).
+	LocalPath string `json:"local_path,omitempty"`
 }
 
 // NamespaceSpec is the request to create a namespace.
@@ -70,6 +72,14 @@ type NamespaceSpec struct {
 	Visibility   string                  `json:"visibility,omitempty"`
 	Cache        *namespace.CacheOptions `json:"cache,omitempty"`
 	ACL          []acl.Entry             `json:"acl,omitempty"`
+	// Backend of the files (storage.namespace_backends).
+	Backend  string `json:"backend,omitempty"`
+	ReadOnly bool   `json:"read_only,omitempty"`
+	// Dedicated bucket (S3): managed or external, bucket and redirect
+	// of the downloads to the bucket readable without token.
+	S3BucketMode   string `json:"s3_bucket_mode,omitempty"`
+	S3Bucket       string `json:"s3_bucket,omitempty"`
+	S3PublicDirect bool   `json:"s3_public_direct,omitempty"`
 }
 
 // NamespaceUpdate is the request to update a namespace (nil fields are
@@ -79,6 +89,10 @@ type NamespaceUpdate struct {
 	Visibility  *string                 `json:"visibility,omitempty"`
 	Cache       *namespace.CacheOptions `json:"cache,omitempty"`
 	ACL         *[]acl.Entry            `json:"acl,omitempty"`
+	ReadOnly    *bool                   `json:"read_only,omitempty"`
+	// S3PublicDirect enables or disables the redirect to the public
+	// dedicated bucket.
+	S3PublicDirect *bool `json:"s3_public_direct,omitempty"`
 }
 
 // NamespaceFilter filters the list of the namespaces.
@@ -162,6 +176,75 @@ func NamespaceUpdateOptions(c HttpClient, ref string, rc RefContext, u Namespace
 		return nil, err
 	}
 	return &n, nil
+}
+
+// NamespaceMigrate starts the migration of the files of the namespace to
+// another backend (the namespace is read-only until the end).
+func NamespaceMigrate(c HttpClient, ref string, rc RefContext, backend string, deleteSource bool) (*NamespaceView, error) {
+	var n NamespaceView
+	body := map[string]interface{}{"backend": backend, "delete_source": deleteSource}
+	if err := nsCall(c, "migrate", ref, rc, body, &n); err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+// NamespaceMigrationCancel cancels a failed migration (force: also a
+// running one).
+func NamespaceMigrationCancel(c HttpClient, ref string, rc RefContext, force bool) (*NamespaceView, error) {
+	id, err := namespaceID(c, ref, rc)
+	if err != nil {
+		return nil, err
+	}
+	opts := rc.options(map[string]interface{}{":id": id})
+	if force {
+		opts["force"] = "true"
+	}
+	var n NamespaceView
+	err = routeCall(c, v1.Schema.GetNamespaceRoute("migrate_cancel"), opts, nil, &n)
+	return &n, err
+}
+
+// BackendInfo is a backend of the namespaces (see
+// orgmanager.BackendInfo).
+type BackendInfo struct {
+	Name            string `json:"name"`
+	Type            string `json:"type"`
+	Default         bool   `json:"default"`
+	Presign         bool   `json:"presign,omitempty"`
+	PresignSTS      bool   `json:"presign_sts,omitempty"`
+	ManagedBuckets  bool   `json:"managed_buckets,omitempty"`
+	PublicDirect    bool   `json:"s3_public_direct,omitempty"`
+	ExternalBuckets []struct {
+		Name   string `json:"name"`
+		Public bool   `json:"public"`
+	} `json:"external_buckets,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Endpoint string `json:"endpoint,omitempty"`
+	Bucket   string `json:"bucket,omitempty"`
+}
+
+// NamespaceBackends returns the backends of the platform (superadmins).
+func NamespaceBackends(c HttpClient) ([]BackendInfo, error) {
+	ans := []BackendInfo{}
+	err := routeCall(c, v1.Schema.GetNamespaceRoute("backends"), nil, nil, &ans)
+	return ans, err
+}
+
+// OrgNamespaceBackends returns the backends usable by the organization.
+func OrgNamespaceBackends(c HttpClient, org string) ([]BackendInfo, error) {
+	ans := []BackendInfo{}
+	err := orgCall(c, "namespace_backends", orgOpts(org), nil, &ans)
+	return ans, err
+}
+
+// OrgSetNamespaceBackends sets the backends of the organization
+// (superadmins).
+func OrgSetNamespaceBackends(c HttpClient, org string, backends []string, def string) ([]BackendInfo, error) {
+	ans := []BackendInfo{}
+	err := orgCall(c, "namespace_backends_set", orgOpts(org),
+		map[string]interface{}{"backends": backends, "default": def}, &ans)
+	return ans, err
 }
 
 // NamespaceDelete removes a namespace.

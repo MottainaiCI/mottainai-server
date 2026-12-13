@@ -76,6 +76,11 @@ type Instance struct {
 
 	// Configuration of the instance without credentials.
 	Config map[string]interface{} `json:"config,omitempty"`
+
+	// Differences of the storage (backends) with the other running
+	// instances at the start (see CheckStorage).
+	StorageWarnings    []string `json:"storage_warnings,omitempty"`
+	StorageCheckedTime string   `json:"storage_checked_time,omitempty"`
 }
 
 // Alive returns true if the instance is running and it sent an

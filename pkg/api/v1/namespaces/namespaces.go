@@ -48,6 +48,9 @@ func Register(h *api.Handler) {
 	r("archive_export").ToEcho(g, ExportArchive(h), common.SignInOrAgent)
 	r("sync").ToEcho(g, SyncNamespace(h, false), common.SignIn)
 	r("clone").ToEcho(g, SyncNamespace(h, true), common.SignIn)
+	r("migrate").ToEcho(g, MigrateNamespace(h), common.SignIn)
+	r("migrate_cancel").ToEcho(g, CancelMigration(h), common.SignIn)
+	r("backends").ToEcho(g, ListBackends(h), common.SignIn)
 
 	a := v1.Schema.GetAliasRoute
 	a("show_all").ToEcho(g, ListAliases(h), common.SignIn)
@@ -215,6 +218,54 @@ func UpdateNamespace(h *api.Handler) echo.HandlerFunc {
 		}
 		n, err := h.Manager().UpdateNamespace(actor, c.Param("id"), rc, u)
 		return common.Reply(c, n, err)
+	}
+}
+
+// MigrateNamespace starts the migration of the files of the namespace to
+// another backend (the namespace is read-only until the end).
+//
+// POST /api/v1/namespaces/:id/migrate
+func MigrateNamespace(h *api.Handler) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		spec, err := common.BindJSON[orgmanager.NamespaceMigrationSpec](c)
+		if err != nil {
+			return common.Error(c, err)
+		}
+		rc, actor, err := refContext(h, c)
+		if err != nil {
+			return common.Error(c, err)
+		}
+		n, err := h.Manager().MigrateNamespace(actor, c.Param("id"), rc, spec)
+		if err != nil {
+			return common.Error(c, err)
+		}
+		return c.JSON(http.StatusAccepted, n)
+	}
+}
+
+// CancelMigration cancels a failed migration (?force=true also a running
+// one).
+//
+// DELETE /api/v1/namespaces/:id/migrate
+func CancelMigration(h *api.Handler) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		rc, actor, err := refContext(h, c)
+		if err != nil {
+			return common.Error(c, err)
+		}
+		n, err := h.Manager().CancelNamespaceMigration(actor, c.Param("id"), rc, c.QueryParam("force") == "true")
+		return common.Reply(c, n, err)
+	}
+}
+
+// ListBackends returns the backends of the namespaces with their details
+// (superadmins; the users use the backends of the organization).
+//
+// GET /api/v1/namespace-backends
+func ListBackends(h *api.Handler) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		l, err := h.Manager().NamespaceBackends(common.Actor(c))
+		return common.Reply(c, l, err)
 	}
 }
 

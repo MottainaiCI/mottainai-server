@@ -121,6 +121,16 @@ storage:
   # Storages path
   storage_path: '/srv/mottainai/web/storage'
 
+  # Additional backends of the namespaces: a namespace created with
+  # backend <name> stores its files there (e.g. the critical namespaces
+  # on the default S3 backend, the others on a local directory exposed
+  # with rsync). Type dir (path, on a shared filesystem with more
+  # instances of the server) or s3 (s3: same options of storage.s3).
+  # namespace_backends:
+  #   local:
+  #     type: dir
+  #     path: '/srv/mottainai/namespaces-local'
+
   # Default TTL (seconds) of the Cache-Control of the files of the
   # namespaces (each namespace could override it). 0 means "no-cache":
   # clients and CDN revalidate the files with the ETag.
@@ -161,8 +171,38 @@ storage:
   #   bucket_per_org: false
   #   bucket_prefix: 'mottainai-'
   #   # When > 0 downloads are redirected to a presigned URL
-  #   # valid for N seconds instead of being proxied by the server.
+  #   # valid for N seconds instead of being proxied by the server
+  #   # (0: the server proxies, the S3 service could be on an internal
+  #   # network).
   #   presigned_ttl_sec: 0
+  #   # Host of the presigned URLs when the clients reach S3 with another
+  #   # host/domain (it must route to the same S3 service).
+  #   presign_endpoint: ''
+  #   presign_use_ssl: true
+  #   # Presigned URLs signed with the temporary credentials of a role
+  #   # (AssumeRole: Ceph RGW, RustFS, MinIO/Silo).
+  #   sts:
+  #     enable: false
+  #     endpoint: ''          # default: the S3 endpoint
+  #     role_arn: ''
+  #     duration: '1h'        # greater than presigned_ttl_sec
+  #     policy: ''
+  #   # Base URL (reachable by the clients) of the managed public buckets.
+  #   public_url: ''
+  #   # Dedicated buckets of the namespaces.
+  #   namespace_buckets:
+  #     managed: false        # buckets created by Mottainai
+  #     bucket_template: 'mtn-{org}-{project}-{name}'
+  #     public_direct: false  # s3_public_direct namespaces
+  #     verify_public: true   # anonymous check of the public buckets
+  #     external:             # existing buckets (never administered)
+  #       site:
+  #         bucket: downloads
+  #         prefix: 'site'
+  #         public: true
+  #         public_url: 'https://cdn.example.org/site'
+  #         access_key: ''    # default: the credentials of the backend
+  #         secret_key: ''
 
   # Encrypt the storage files downloaded by the agents with a session key
   # negotiated at task setup (ephemeral X25519 handshake + HKDF; files
