@@ -1,33 +1,17 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package profile
 
 import (
 	"fmt"
-	"os"
 
 	common "github.com/MottainaiCI/mottainai-server/mottainai-cli/common"
 	tools "github.com/MottainaiCI/mottainai-server/mottainai-cli/common"
+	"github.com/MottainaiCI/mottainai-server/mottainai-cli/ui"
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	tablewriter "github.com/olekukonko/tablewriter"
 	cobra "github.com/spf13/cobra"
 	viper "github.com/spf13/viper"
 )
@@ -54,17 +38,10 @@ func newProfileListCommand(config *setting.Config) *cobra.Command {
 				fmt.Println("No profiles available.")
 				return
 			}
-			table := tablewriter.NewWriter(os.Stdout)
-			table.SetBorders(tablewriter.Border{
-				Left:   true,
-				Top:    true,
-				Right:  true,
-				Bottom: true})
-			table.SetCenterSeparator("|")
-			table.SetHeader([]string{"Name", "Master URL", "ApiKey"})
+			table := ui.NewTable("Name", "Master URL", "ApiKey")
 
 			for k, val := range conf.Profiles {
-				table.Append([]string{k, val.GetMaster(), val.GetApiKey()})
+				table.Append(k, val.GetMaster(), val.GetApiKey())
 			}
 
 			table.Render()

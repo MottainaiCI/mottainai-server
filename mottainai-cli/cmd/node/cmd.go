@@ -1,21 +1,6 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package node
@@ -29,11 +14,14 @@ func NewNodeCommand(config *setting.Config) *cobra.Command {
 
 	var cmd = &cobra.Command{
 		Use:   "node [command] [OPTIONS]",
-		Short: "Manage nodes",
+		Short: "Manage the nodes of all the organizations (system administrators)",
+		Long: `Manage the nodes of all the organizations (system administrators).
+
+The nodes are created by the agents on the first keepalive with an agent
+token of an organization (see "mottainai-cli org agent-token").`,
 	}
 
 	cmd.AddCommand(
-		newNodeCreateCommand(config),
 		newNodeListCommand(config),
 		newNodeShowCommand(config),
 		newNodeRemoveCommand(config),

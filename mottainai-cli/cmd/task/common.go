@@ -1,21 +1,6 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package task
@@ -24,19 +9,18 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"time"
 
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
 
 	tools "github.com/MottainaiCI/mottainai-server/mottainai-cli/common"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
 	client "github.com/MottainaiCI/mottainai-server/pkg/client"
 	nodes "github.com/MottainaiCI/mottainai-server/pkg/nodes"
 	citasks "github.com/MottainaiCI/mottainai-server/pkg/tasks"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
 
 	"fmt"
 	"os"
-
-	"github.com/mudler/anagent"
 )
 
 func GenerateTasks(c client.HttpClient, dat map[string]interface{}, hostreg string) map[string]bool {
@@ -79,41 +63,44 @@ func GenerateTasks(c client.HttpClient, dat map[string]interface{}, hostreg stri
 	return created
 }
 func MonitorTasks(f client.HttpClient, created map[string]bool) {
-	agent := anagent.New()
 	var done int
 	var res = 0
-	agent.Map(f)
-	for k, _ := range created {
+	for k := range created {
 		fmt.Println("Tracking ", k)
 	}
-	agent.TimerSeconds(int64(1), true, func(c client.HttpClient) {
 
-		if done >= len(created) {
-			agent.Stop()
-		}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	for done < len(created) {
+		<-ticker.C
 
 		for k, v := range created {
+			if v {
+				continue
+			}
 			var t citasks.Task
 
-			var err error
 			req := &schema.Request{
 				Route: v1.Schema.GetTaskRoute("as_json"),
 				Options: map[string]interface{}{
 					":id": k,
 				},
 			}
-			err = f.HandleRaw(req, func(b io.ReadCloser) error {
+			err := f.HandleRaw(req, func(b io.ReadCloser) error {
 				return json.NewDecoder(b).Decode(&t)
 			})
 			tools.CheckError(err)
 
-			if t.ID == "" && !v {
+			if t.ID == "" {
 				// There is no task anymore associated with it!
 				done++
-				res = 1 // Error :( something went wrong!
+				created[k] = true
+				res = 1
 				fmt.Println("Error: No task associated with id ", k)
+				continue
 			}
-			if t.IsDone() && !v {
+			if t.IsDone() {
 				done++
 				created[k] = true
 				fmt.Println("Task ", k, "Done")
@@ -126,9 +113,7 @@ func MonitorTasks(f client.HttpClient, created map[string]bool) {
 				}
 			}
 		}
+	}
 
-	})
-
-	agent.Start()
 	os.Exit(res)
 }

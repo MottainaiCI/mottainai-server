@@ -1,21 +1,6 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package task
@@ -81,7 +66,7 @@ func newTaskCreateCommand(config *setting.Config) *cobra.Command {
 			var flagsName []string = []string{
 				"name", "script", "storage", "source", "directory", "type", "image",
 				"namespace", "storage_path", "artefact_path", "tag_namespace",
-				"prune", "queue", "cache_image",
+				"prune", "queue", "cache_image", "remote", "branch",
 			}
 
 			for _, n := range flagsName {
@@ -91,6 +76,15 @@ func newTaskCreateCommand(config *setting.Config) *cobra.Command {
 					dat[n] = value
 				}
 			}
+			if cmd.Flag("property").Changed {
+				props, _ := cmd.Flags().GetStringArray("property")
+				dat["properties"] = props
+			}
+			if cmd.Flag("project").Changed {
+				project, _ := cmd.Flags().GetString("project")
+				dat["project_id"] = project
+			}
+
 			var created = make(map[string]bool)
 			if len(to) > 0 {
 				created = GenerateTasks(fetcher, dat, to)
@@ -131,13 +125,18 @@ func newTaskCreateCommand(config *setting.Config) *cobra.Command {
 	flags.StringP("directory", "d", "", "Directory inside repository url ( e.g. /test )")
 	flags.StringP("type", "t", "docker_execute", "Task type ( default: docker_execute )")
 	flags.StringP("name", "", "my_task", "Task Name ( default: empty )")
-	flags.StringP("image", "i", "", "Image used from the task ( e.g. my/docker-image:latest")
+	flags.StringP("image", "i", "", "Image used from the task ( e.g. my/docker-image:latest; not used by the ssh tasks: see --remote)")
+	flags.String("remote", "", "Remote of the agent where the ssh task runs (type ssh; default: the default remote of the agent)")
+	flags.String("branch", "", "Branch of the source repository to check out")
+	flags.StringArray("property", nil, "Property KEY=VALUE of the task, repeatable")
 	flags.StringP("namespace", "n", "", "Specify a namespace the task will be started on")
 	flags.StringP("storage_path", "S", "storage", "Specify the storage path in the task")
 	flags.StringP("artefact_path", "A", "artefacts", "Specify the artefacts path in the task")
 	flags.StringP("tag_namespace", "T", "", "Automatically to the specified namespace on success")
 	flags.StringP("prune", "P", "yes", "Perform pruning actions after execution")
 	flags.StringP("queue", "q", "", "Queue where to send the task to")
+	flags.String("project", "",
+		"Create the task inside the project <org>/<project> (you need write access to the project)")
 	flags.String("to", "", "Regex match pattern for nodes, it will create a task for each one")
 	flags.Bool("monitor", false, "Monitor task after creation (returns same exit status as task)")
 

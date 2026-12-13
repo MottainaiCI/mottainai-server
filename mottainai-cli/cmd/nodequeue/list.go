@@ -1,20 +1,6 @@
 /*
-
-Copyright (C) 2021  Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package nodequeue
@@ -25,13 +11,13 @@ import (
 	"log"
 	"os"
 
-	schema "github.com/MottainaiCI/mottainai-server/routes/schema"
+	schema "github.com/MottainaiCI/mottainai-server/pkg/api/schema"
 
 	utils "github.com/MottainaiCI/mottainai-server/mottainai-cli/cmd/utils"
+	"github.com/MottainaiCI/mottainai-server/mottainai-cli/ui"
+	v1 "github.com/MottainaiCI/mottainai-server/pkg/api/schema/v1"
 	queues "github.com/MottainaiCI/mottainai-server/pkg/queues"
 	setting "github.com/MottainaiCI/mottainai-server/pkg/settings"
-	v1 "github.com/MottainaiCI/mottainai-server/routes/schema/v1"
-	tablewriter "github.com/olekukonko/tablewriter"
 	cobra "github.com/spf13/cobra"
 )
 
@@ -90,15 +76,10 @@ func newNodeQueueListCommand(config *setting.Config) *cobra.Command {
 					)
 				}
 
-				table := tablewriter.NewWriter(os.Stdout)
-				table.SetBorders(
-					tablewriter.Border{Left: true, Top: false, Right: true, Bottom: false},
-				)
-				table.SetCenterSeparator("|")
-				table.SetHeader([]string{"ID", "Agent Key", "NodeId", "# Queues", "Creation Date"})
+				table := ui.NewTable("ID", "Agent Key", "NodeId", "# Queues", "Creation Date")
 
 				for _, v := range node_table {
-					table.Append(v)
+					table.Append(v...)
 				}
 				table.Render()
 			}

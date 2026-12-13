@@ -1,20 +1,6 @@
 /*
-
-Copyright (C) 2021  Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package queue
@@ -43,6 +29,10 @@ func newQueueCreateCommand(config *setting.Config) *cobra.Command {
 				fmt.Println("Missing queue field")
 				os.Exit(1)
 			}
+			if org, _ := cmd.Flags().GetString("org"); org == "" {
+				fmt.Println("Missing org field")
+				os.Exit(1)
+			}
 		},
 		Run: func(cmd *cobra.Command, args []string) {
 			fetcher, err := utils.CreateClient(config)
@@ -53,7 +43,8 @@ func newQueueCreateCommand(config *setting.Config) *cobra.Command {
 
 			queue, _ := cmd.Flags().GetString("queue")
 
-			resp, err := fetcher.QueueCreate(queue)
+			org, _ := cmd.Flags().GetString("org")
+			resp, err := fetcher.QueueCreate(org, queue)
 			if err != nil {
 				log.Fatalln("error:", err)
 			}
@@ -64,6 +55,7 @@ func newQueueCreateCommand(config *setting.Config) *cobra.Command {
 
 	var flags = cmd.Flags()
 	flags.String("queue", "", "Name of the queue to create")
+	flags.String("org", "", "Id of the organization of the queue")
 
 	return cmd
 }

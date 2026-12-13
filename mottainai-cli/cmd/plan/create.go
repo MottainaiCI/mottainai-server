@@ -1,21 +1,6 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package plan
@@ -98,6 +83,11 @@ func newPlanCreateCommand(config *setting.Config) *cobra.Command {
 				}
 			}
 
+			if cmd.Flag("project").Changed {
+				project, _ := cmd.Flags().GetString("project")
+				dat["project_id"] = project
+			}
+
 			res, err := fetcher.PlanCreate(dat)
 			if err != nil {
 				if res.Request != nil {
@@ -140,6 +130,8 @@ func newPlanCreateCommand(config *setting.Config) *cobra.Command {
 		"Cache image after execution inside the host for later reuse.")
 	// TODO: see how permit use of two char "pl"
 	flags.String("planned", "", "Plan task creation with cron syntax ( e.g @every 1m )")
+	flags.String("project", "",
+		"Create the plan inside the project <org>/<project> (mandatory if not in the file)")
 
 	return cmd
 }

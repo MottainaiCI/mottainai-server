@@ -1,21 +1,6 @@
 /*
-
-Copyright (C) 2017-2021  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package user
@@ -36,8 +21,12 @@ import (
 func newUserSetCommand(config *setting.Config) *cobra.Command {
 	var cmd = &cobra.Command{
 		Use:   "set [OPTIONS]",
-		Short: "Set/unset admin flag to user",
-		Args:  cobra.OnlyValidArgs,
+		Short: "Set/unset the superadmin profile of an user",
+		Long: `Set the profile of an user: admin (superadmin) or user (removes the
+superadmin profile; the last superadmin can't be removed). Only a
+superadmin can change the profiles. The manager profile is automatic: an
+user is a manager while it's manager of an organization.`,
+		Args: cobra.OnlyValidArgs,
 		// TODO: PreRun check of minimal args if --json is not present
 		Run: func(cmd *cobra.Command, args []string) {
 			var err error
@@ -58,13 +47,13 @@ func newUserSetCommand(config *setting.Config) *cobra.Command {
 				fmt.Println(err.Error())
 				os.Exit(1)
 			}
-			if t == "admin" {
+			switch t {
+			case "admin":
 				res, err = fetcher.UserSet(id, "admin")
-			} else if t == "user" {
+			case "user":
 				res, err = fetcher.UserUnset(id, "admin")
-				res, err = fetcher.UserUnset(id, "manager")
-			} else if t == "manager" {
-				res, err = fetcher.UserSet(id, "manager")
+			default:
+				log.Fatalln("Invalid type " + t + ": use admin or user")
 			}
 
 			tools.CheckError(err)
@@ -72,7 +61,7 @@ func newUserSetCommand(config *setting.Config) *cobra.Command {
 		},
 	}
 	var flags = cmd.Flags()
-	flags.String("type", "t", "Set the user id permission to the type ( e.g 'user' or 'admin')")
+	flags.StringP("type", "t", "", "Profile of the user: admin (superadmin) or user")
 
 	return cmd
 }

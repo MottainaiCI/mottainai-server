@@ -1,27 +1,20 @@
 /*
-
-Copyright (C) 2017-2022  Ettore Di Giacinto <mudler@gentoo.org>
-                         Daniele Rondina <geaaru@sabayonlinux.org>
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program. If not, see <http://www.gnu.org/licenses/>.
-
+Copyright © 2017-2026 Mottainai
+See AUTHORS and LICENSE for the license details and contributors.
 */
 
 package cmd
 
 import (
 	"fmt"
+	aclcmd "github.com/MottainaiCI/mottainai-server/mottainai-cli/cmd/acl"
+	instancecmd "github.com/MottainaiCI/mottainai-server/mottainai-cli/cmd/instance"
+	launchercmd "github.com/MottainaiCI/mottainai-server/mottainai-cli/cmd/launcher"
+	orgcmd "github.com/MottainaiCI/mottainai-server/mottainai-cli/cmd/org"
+	projectcmd "github.com/MottainaiCI/mottainai-server/mottainai-cli/cmd/project"
+	repositorycmd "github.com/MottainaiCI/mottainai-server/mottainai-cli/cmd/repository"
+	statscmd "github.com/MottainaiCI/mottainai-server/mottainai-cli/cmd/stats"
+	tuicmd "github.com/MottainaiCI/mottainai-server/mottainai-cli/cmd/tui"
 	"os"
 	"strings"
 
@@ -116,6 +109,15 @@ func initCommand(rootCmd *cobra.Command, config *setting.Config) {
 		debug.NewDebugCommand(config),
 		queuecmd.NewQueueCommand(config),
 		nodequeuecmd.NewNodeQueueCommand(config),
+		statscmd.NewStatsCommand(config),
+		aclcmd.NewACLCommand(config),
+		orgcmd.NewOrgCommand(config),
+		projectcmd.NewProjectCommand(config),
+		instancecmd.NewInstanceCommand(config),
+		launchercmd.NewLauncherCommand(config),
+		repositorycmd.NewRepositoryCommand(config),
+		orgcmd.NewAuditCommand(config),
+		tuicmd.NewTuiCommand(config),
 	)
 }
 
